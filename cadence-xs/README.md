@@ -12,6 +12,7 @@ cadence-xsは、XServer上で動作する認証付きHTTP APIを提供するプ�
 
 - メールの取得・Slack通知・振り分け
 - 記念日通知
+- ETC利用明細のSlack通知
 
 ## 技術方針
 
@@ -45,9 +46,9 @@ cp .env.example .env
 | `IMAP_PORT` | IMAPサーバーのポート |
 | `IMAP_USERNAME` | IMAP接続のユーザー名 |
 | `IMAP_PASSWORD` | IMAP接続のパスワード |
-| `SCHEDULER_BEARER_TOKEN` | メール処理・記念日通知用Bearer Token |
+| `SCHEDULER_BEARER_TOKEN` | 定期実行API用Bearer Token |
 
-`SLACK_TEST_CHANNEL_ID`を除く環境変数は、アプリ本体の動作に必須です。本番値は`.env`または実行環境の環境変数で注入し、コミットしません。設定が未指定または空の場合は、秘密値を含めず、該当する環境変数名を示してリクエスト処理を失敗させます。`SLACK_TEST_CHANNEL_ID`はアプリ本体では使用せず、後述の「実チャンネルへの疎通確認」でのみ使用します。
+`SLACK_TEST_CHANNEL_ID`を除く環境変数は、アプリ本体の動作に必須です。ETC通知で追加する設定は[ETC利用明細通知](#etc利用明細通知)を参照してください。本番値は`.env`または実行環境の環境変数で注入し、コミットしません。設定が未指定または空の場合は、秘密値を含めず、該当する環境変数名を示してリクエスト処理を失敗させます。`SLACK_TEST_CHANNEL_ID`はアプリ本体では使用せず、後述の「実チャンネルへの疎通確認」でのみ使用します。
 
 ## データベースとマイグレーション
 
@@ -70,7 +71,7 @@ docker compose run --rm app composer migrate
 
 ## Slack App設定
 
-cadence-xs専用のSlack App・Botを1つだけ使用します。mail・datingの2機能は、同一の`SLACK_BOT_TOKEN`で投稿します。機能ごとに別のApp・Bot・Tokenは作成しません。
+cadence-xs専用のSlack App・Botを1つだけ使用します。メール・記念日・ETC利用明細の通知は、同一の`SLACK_BOT_TOKEN`で投稿します。機能ごとに別のApp・Bot・Tokenは作成しません。
 
 本番Slack Appは、次の手順で設定します。
 
@@ -93,7 +94,7 @@ Bot Tokenが漏洩した、または漏洩した疑いがある場合は、次�
 
 1. Slack Appの管理画面で、cadence-xs用Bot Tokenを失効させます。
 2. cadence-xs用Slack Appを再認可し、新しいBot Tokenを発行します。
-3. 本番環境の`SLACK_BOT_TOKEN`を新しいTokenへ差し替えます(mail・datingの2機能は同じ環境変数を参照しているため、差し替えは1箇所で完了します)。
+3. 本番環境の`SLACK_BOT_TOKEN`を新しいTokenへ差し替えます(全通知が同じ環境変数を参照しているため、差し替えは1箇所で完了します)。
 4. 通知先とする各チャンネルへ、cadence-xs用Slack App・Botが参加した状態のままであることを確認します(`chat:write.public`を使わない構成のため、参加していないチャンネルには投稿できません)。
 5. `bin/check-slack.php`でSlackへの疎通を確認します(「実チャンネルへの疎通確認」節を参照)。
 
@@ -130,6 +131,42 @@ docker compose run --rm --no-deps app php bin/check-slack.php
 
 `POST /api/dating/notify`は、日本時間の当日を基準に該当データを判定します。8桁の`yyyyMMdd`が未来の日付の場合は通知対象外です。同じチャンネルに複数の該当データがある場合は、文面を改行でまとめて1件投稿します。該当データがない場合は投稿しません。処理はリクエスト内で同期実行し、正常終了時はHTTP 204を返します。
 
+## ETC利用明細通知
+
+`POST /api/etc/notify` は `SCHEDULER_BEARER_TOKEN` で認証し、ETC利用照会サービスから取得したCSVを検証します。従来の明細順とSHA-256による差分判定を引き継ぎ、新着明細を1件のSlack投稿にまとめます。Slackの成功応答を確認した後に、新しいハッシュと通知日時を `etc_notification_history` に追加します。取得範囲に保存済みハッシュが見つからない場合は従来どおり取得範囲全体が通知対象です。初回の実行には移行元ハッシュの登録が必要です。
+
+結果はJSONで返します。成功時はHTTP 200で `success` が `true` です。処理の失敗はHTTP 500で返し、安全な失敗理由を `failure_reason` に含めます。取得・解析などの失敗時にSlackへのエラー通知も失敗した場合は `notification_error` に理由を返します。Slackの受領を確認できなかった場合や受領後にハッシュの保存が失敗した場合は、次回に同じ明細が通知される可能性があります。
+
+### ETC専用の環境変数
+
+| 環境変数 | 用途 |
+| --- | --- |
+| `ETC_USER_ID`、`ETC_PASSWORD` | ETC利用照会サービスの認証設定 |
+| `ETC_SLACK_USERNAME` | 従来の通知の表示名 |
+| `ETC_SLACK_SUCCESS_CHANNEL_ID`、`ETC_SLACK_ERROR_CHANNEL_ID` | 従来の新着・エラー通知先のチャンネルID |
+| `ETC_SLACK_SUCCESS_ICON_URL`、`ETC_SLACK_ERROR_ICON_URL` | 従来の新着・エラー通知のアイコンURL |
+| `ETC_DETAIL_TEMPLATE` | 従来の明細1件分の表示書式。`{entry}`、`{exit}`、`{amount}` を各1回含める |
+| `ETC_SLACK_SUCCESS_TEMPLATE` | 従来の新着通知文面。明細一覧が入る位置に `{details}` を1回含める |
+| `ETC_SLACK_ERROR_TEMPLATE` | 従来のエラー通知文面。失敗理由が入る位置に `{reason}` を1回含める |
+
+本番値は既存の非公開 `.env` に設定します。移行元の通知文面から、明細の日付・時刻・場所を含む入場と退出の値、整形済みの料金、明細全体、エラー理由を該当する置換項目に差し替えます。明細の表示書式は、ラベル・空白・末尾の改行まで従来と一致させてください。SHA-256はその書式に実際の値を反映した各明細から計算します。`.env` では二重引用符内の `\n` で改行を指定できます。`.env.example` の文面は架空の値です。
+
+### 本番切り替え
+
+1. 既存のcadence-xsデプロイ手順で配備し、マイグレーションの適用を確認します。ETC設定を投入し、既存Botを従来の新着・エラー通知先へ招待します。
+2. 旧GitHub Actionsの取得経路と、稼働中の旧ETC用Cronがあれば停止します。進行中の取得が完了したことを確認し、最後のSlack通知と照合したうえで、旧リポジトリの `main` から最新の `before_hash.txt` を取得します。ファイルは公開領域と作業ツリーの外に置きます。
+3. cadence-xsのディレクトリで次のコマンドを実行します。取込済みの同じハッシュは再登録せず、異なるハッシュがある場合は上書きせず失敗します。確認モードではCSV取得・解析、保存済みハッシュとの一致、Slack設定項目を確認し、結果を実行ログへ記録します。
+
+   ```shell
+   /opt/php-8.5.5/bin/php bin/etc-notification.php --import-hash /path/to/before_hash.txt
+   /opt/php-8.5.5/bin/php bin/etc-notification.php --check
+   ```
+
+4. 確認が成功したら、holidays-webhook-serverの既存の時間トリガーから、日本時間の毎時11分にBearer Token付きの `POST /api/etc/notify` を呼び出すよう設定します。ETC専用Cronは登録しません。
+5. 最初に新着が届いた際に、通知先・表示名・アイコン・文面とDBの履歴追加を照合します。`--check` はSlackに送信せず、通知成功時のハッシュ履歴も更新しないため、Botのチャンネル参加や投稿権限はこの本番確認に含めます。切り替え完了後に旧リポジトリへ移行先を案内し、Ruby版を公開アーカイブにします。
+
+通常実行と確認モードの実行ログは `etc_execution_log` にUTCの開始日時、CSV取得・解析の成否、終了コード、安全な失敗理由、所要時間を記録します。90日を過ぎた実行ログは次の実行時に自動削除します。認証情報・セッション情報・明細は記録しません。移行元ハッシュは通知日時を持たない初期レコードとして登録します。初期レコードと通知成功履歴は削除対象外です。
+
 ## API認証
 
 認証対象ルートと使用するBearer Tokenは次のとおりです。
@@ -138,6 +175,7 @@ docker compose run --rm --no-deps app php bin/check-slack.php
 | --- | --- |
 | `POST /api/mail/process` | `SCHEDULER_BEARER_TOKEN` |
 | `POST /api/dating/notify` | `SCHEDULER_BEARER_TOKEN` |
+| `POST /api/etc/notify` | `SCHEDULER_BEARER_TOKEN` |
 
 各ルートの実装時に`BearerTokenMiddleware`をルートミドルウェアとして登録し、`Authorization: Bearer <token>`ヘッダーを検証します。ヘッダーが未指定、形式不正、またはトークンが一致しない場合は、トークン値をレスポンスへ含めずHTTP 401を返します。
 
@@ -489,6 +527,7 @@ SSH host key verificationは`DEPLOY_SSH_KNOWN_HOSTS`を使って必ず有効な�
 
 ### ログの扱い
 
+- ETC利用明細通知の実行結果は既存DBに保存します。詳細は[ETC利用明細通知](#etc利用明細通知)を参照してください。
 - 現在のアプリケーションは、独自のログファイルを生成しません。`bootstrap/app.php`はSlimのエラーミドルウェアをログ出力無効(`logErrors: false`)で登録しており、Monolog等のロギングライブラリも導入していません(`composer.json`で確認済み)。
 - CLIコマンド(`bin/migrate.php`、`bin/check-slack.php`、`bin/check-imap.php`)の実行結果・エラーは、標準出力または標準エラーへ出力されるだけで、ファイルへは書き込みません。
 - HTTPアクセスの記録や、PHP/Apacheレベルの未捕捉エラーは、アプリケーションではなくXServer側のアクセスログ・エラーログで確認します。ただし、そのログの具体的な保存先(絶対パス)は、`docs/production-environment.md`を含め今回確認できた事実の範囲には含まれていません。**推測でパスを記載することはできないため、XServerのサーバーパネルまたは公式ドキュメントで確認してください。** 確認できた内容は、必要に応じて`docs/production-environment.md`へ追記することを想定しています。

@@ -11,6 +11,7 @@
     <file>public</file>
     <file>src/Database</file>
     <file>src/Dating</file>
+    <file>src/Etc</file>
     <file>src/Mail</file>
     <file>src/Migration</file>
     <file>src/Slack</file>
