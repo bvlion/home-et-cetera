@@ -22,6 +22,8 @@ use Slim\Factory\AppFactory;
 require_once __DIR__ . '/../vendor/autoload.php';
 $configuration = require __DIR__ . '/config.php';
 
+$etcNotificationService = require __DIR__ . '/etc-notification.php';
+
 $app = AppFactory::create();
 $app->addRoutingMiddleware();
 
@@ -108,6 +110,26 @@ $app
             $datingNotificationService->notify();
 
             return $response->withStatus(204);
+        },
+    )
+    ->add(
+        new BearerTokenMiddleware(
+            $configuration['bearer_token']['scheduler'],
+            $app->getResponseFactory(),
+        ),
+    );
+
+$app
+    ->post(
+        '/api/etc/notify',
+        function (
+            ServerRequestInterface $request,
+            ResponseInterface $response,
+        ) use ($etcNotificationService): ResponseInterface {
+            $result = $etcNotificationService->run();
+            $response->getBody()->write(json_encode($result, JSON_THROW_ON_ERROR));
+
+            return $response->withStatus($result['success'] ? 200 : 500);
         },
     )
     ->add(

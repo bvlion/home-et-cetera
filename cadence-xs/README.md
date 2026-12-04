@@ -12,6 +12,7 @@ cadence-xsは、XServer上で動作する認証付きHTTP APIを提供するプ�
 
 - メールの取得・Slack通知・振り分け
 - 記念日通知
+- ETC利用明細のSlack通知
 
 ## 技術方針
 
@@ -45,9 +46,9 @@ cp .env.example .env
 | `IMAP_PORT` | IMAPサーバーのポート |
 | `IMAP_USERNAME` | IMAP接続のユーザー名 |
 | `IMAP_PASSWORD` | IMAP接続のパスワード |
-| `SCHEDULER_BEARER_TOKEN` | メール処理・記念日通知用Bearer Token |
+| `SCHEDULER_BEARER_TOKEN` | 定期実行API用Bearer Token |
 
-`SLACK_TEST_CHANNEL_ID`を除く環境変数は、アプリ本体の動作に必須です。本番値は`.env`または実行環境の環境変数で注入し、コミットしません。設定が未指定または空の場合は、秘密値を含めず、該当する環境変数名を示してリクエスト処理を失敗させます。`SLACK_TEST_CHANNEL_ID`はアプリ本体では使用せず、後述の「実チャンネルへの疎通確認」でのみ使用します。
+`SLACK_TEST_CHANNEL_ID`を除く環境変数は、アプリ本体の動作に必須です。ETC通知で追加する設定は[ETC利用明細通知](#etc利用明細通知)を参照してください。本番値は`.env`または実行環境の環境変数で注入し、コミットしません。設定が未指定または空の場合は、秘密値を含めず、該当する環境変数名を示してリクエスト処理を失敗させます。`SLACK_TEST_CHANNEL_ID`はアプリ本体では使用せず、後述の「実チャンネルへの疎通確認」でのみ使用します。
 
 ## データベースとマイグレーション
 
@@ -70,7 +71,7 @@ docker compose run --rm app composer migrate
 
 ## Slack App設定
 
-cadence-xs専用のSlack App・Botを1つだけ使用します。mail・datingの2機能は、同一の`SLACK_BOT_TOKEN`で投稿します。機能ごとに別のApp・Bot・Tokenは作成しません。
+cadence-xs専用のSlack App・Botを1つだけ使用します。メール・記念日・ETC利用明細の通知は、同一の`SLACK_BOT_TOKEN`で投稿します。機能ごとに別のApp・Bot・Tokenは作成しません。
 
 本番Slack Appは、次の手順で設定します。
 
@@ -93,7 +94,7 @@ Bot Tokenが漏洩した、または漏洩した疑いがある場合は、次�
 
 1. Slack Appの管理画面で、cadence-xs用Bot Tokenを失効させます。
 2. cadence-xs用Slack Appを再認可し、新しいBot Tokenを発行します。
-3. 本番環境の`SLACK_BOT_TOKEN`を新しいTokenへ差し替えます(mail・datingの2機能は同じ環境変数を参照しているため、差し替えは1箇所で完了します)。
+3. 本番環境の`SLACK_BOT_TOKEN`を新しいTokenへ差し替えます(全通知が同じ環境変数を参照しているため、差し替えは1箇所で完了します)。
 4. 通知先とする各チャンネルへ、cadence-xs用Slack App・Botが参加した状態のままであることを確認します(`chat:write.public`を使わない構成のため、参加していないチャンネルには投稿できません)。
 5. `bin/check-slack.php`でSlackへの疎通を確認します(「実チャンネルへの疎通確認」節を参照)。
 
@@ -130,6 +131,47 @@ docker compose run --rm --no-deps app php bin/check-slack.php
 
 `POST /api/dating/notify`は、日本時間の当日を基準に該当データを判定します。8桁の`yyyyMMdd`が未来の日付の場合は通知対象外です。同じチャンネルに複数の該当データがある場合は、文面を改行でまとめて1件投稿します。該当データがない場合は投稿しません。処理はリクエスト内で同期実行し、正常終了時はHTTP 204を返します。
 
+## ETC利用明細通知
+
+`POST /api/etc/notify` は `SCHEDULER_BEARER_TOKEN` で認証し、ETC利用照会サービスから取得したCSVを検証します。従来の明細順とSHA-256による差分判定を引き継ぎ、新着明細を1件のSlack投稿にまとめます。Slackの成功応答を確認した後に、新しいハッシュと通知日時を `etc_notification_history` に保存します。同じハッシュを再度通知した場合は、最新の通知日時を保持します。取得範囲に保存済みハッシュが見つからない場合は従来どおり取得範囲全体が通知対象です。初回の実行には移行元のハッシュ履歴の取込が必要です。
+
+結果はJSONで返します。成功時はHTTP 200で `success` が `true` です。処理の失敗はHTTP 500で返し、安全な失敗理由を `failure_reason` に含めます。取得・解析の失敗や、Slack通知成功後にハッシュをDBへ保存できなかった場合は、既存のエラー通知先へ通知します。そのエラー通知も失敗した場合は `notification_error` に理由を返します。Slackの受領を確認できなかった場合や受領後にハッシュの保存が失敗した場合は、次回に同じ明細が通知される可能性があります。
+
+### ETC専用の環境変数
+
+| 環境変数 | 用途 |
+| --- | --- |
+| `ETC_USER_ID`、`ETC_PASSWORD` | ETC利用照会サービスの認証設定 |
+| `ETC_SLACK_USERNAME` | 従来の通知の表示名 |
+| `ETC_SLACK_SUCCESS_CHANNEL_ID`、`ETC_SLACK_ERROR_CHANNEL_ID` | 従来の新着・エラー通知先のチャンネルID |
+| `ETC_SLACK_SUCCESS_ICON_URL`、`ETC_SLACK_ERROR_ICON_URL` | 従来の新着・エラー通知のアイコンURL |
+| `ETC_DETAIL_TEMPLATE` | 従来の明細1件分の表示書式。`{entry}`、`{exit}`、`{amount}` を各1回含める |
+| `ETC_SLACK_SUCCESS_TEMPLATE` | 従来の新着通知文面。明細一覧が入る位置に `{details}` を1回含める |
+| `ETC_SLACK_ERROR_TEMPLATE` | 従来のエラー通知文面。失敗理由が入る位置に `{reason}` を1回含める |
+
+本番値は既存の非公開 `.env` に設定します。移行元の通知文面から、明細の日付・時刻・場所を含む入場と退出の値、整形済みの料金、明細全体、エラー理由を該当する置換項目に差し替えます。明細の表示書式は、ラベル・空白・末尾の改行まで従来と一致させてください。SHA-256はその書式に実際の値を反映した各明細から計算します。`.env` では二重引用符内の `\n` で改行を指定できます。`.env.example` の文面は架空の値です。
+
+### 本番切り替え
+
+1. 既存のcadence-xsデプロイ手順で配備し、マイグレーションの適用を確認します。ETC設定を投入し、既存Botを従来の新着・エラー通知先へ招待します。
+2. 旧GitHub Actionsの取得経路と、稼働中の旧ETC用Cronがあれば停止します。進行中の取得が完了したことを確認し、最後のSlack通知と照合したうえで、旧リポジトリの全履歴を公開領域と作業ツリーの外に取得します。すでにclone済みの場合は、`origin/main` を最新にしてください。
+
+   ```shell
+   git clone --no-checkout https://github.com/bvlion/etc-use-service-scraping.git /path/to/etc-use-service-scraping
+   ```
+
+3. cadence-xsのディレクトリで、切り替え時に一度だけ次の取込を手動で実行します。旧 `main` の `before_hash.txt` の更新から、ハッシュごとの最新コミッター日時（UTC）を保存します。初期の空ファイルは読み飛ばします。取込が途中で失敗した場合は、同じ取込コマンドを再実行できます。取込後の差分判定は旧 `main` の最新ハッシュから継続します。続く `--check` でCSVの取得・解析、ハッシュの一致、Slack設定項目を確認します。
+
+   ```shell
+   /opt/php-8.5.5/bin/php bin/etc-notification.php --import-history /path/to/etc-use-service-scraping
+   /opt/php-8.5.5/bin/php bin/etc-notification.php --check
+   ```
+
+4. 確認が成功したら、holidays-webhook-serverの既存の時間トリガーから、日本時間の毎時11分にBearer Token付きの `POST /api/etc/notify` を呼び出すよう設定します。ETC専用Cronは登録しません。
+5. 最初に新着が届いた際に、通知先・表示名・アイコン・文面とDBの履歴追加を照合します。`--check` はSlackに送信せず、通知成功時のハッシュ履歴も更新しないため、Botのチャンネル参加や投稿権限はこの本番確認に含めます。切り替え完了後に旧リポジトリへ移行先を案内し、Ruby版を公開アーカイブにします。
+
+通常実行と確認モードは完了時に1件の実行ログを記録します。`etc_execution_log` にはUTCの開始日時、CSV取得・解析の成否、終了コード、安全な失敗理由、所要時間を記録します。90日を過ぎた実行ログは次の実行時に自動削除します。認証情報・セッション情報・明細は記録しません。移行元のハッシュ履歴と通知成功履歴は削除対象外です。
+
 ## API認証
 
 認証対象ルートと使用するBearer Tokenは次のとおりです。
@@ -138,6 +180,7 @@ docker compose run --rm --no-deps app php bin/check-slack.php
 | --- | --- |
 | `POST /api/mail/process` | `SCHEDULER_BEARER_TOKEN` |
 | `POST /api/dating/notify` | `SCHEDULER_BEARER_TOKEN` |
+| `POST /api/etc/notify` | `SCHEDULER_BEARER_TOKEN` |
 
 各ルートの実装時に`BearerTokenMiddleware`をルートミドルウェアとして登録し、`Authorization: Bearer <token>`ヘッダーを検証します。ヘッダーが未指定、形式不正、またはトークンが一致しない場合は、トークン値をレスポンスへ含めずHTTP 401を返します。
 
@@ -422,7 +465,7 @@ make db-wipe CONFIRM=yes
 3. `<checkout-directory>/cadence-xs`へ移動し、`DEPLOY_COMPOSER_PATH`のcadence-xs専用Composerと`/opt/php-8.5.5/bin/php`を使い、`composer.lock`に基づいて`--no-dev --optimize-autoloader --classmap-authoritative`で本番依存をインストールします。
 4. `/opt/php-8.5.5/bin/php bin/migrate.php`で未適用マイグレーションを適用します。
 5. `<app-directory>/public/.htaccess`を`public_html`側へ上書きコピーします。`index.php`のシンボリックリンクは初回作成時のものを再利用します。
-6. runner上の`cadence-xs/bin/check-deploy-connectivity.sh`で2つのAPIへ未認証POSTを送り、すべてHTTP 401であることを確認します。1件でも401以外の場合はworkflow全体を失敗させます(「/healthに依存しない疎通確認」節の「1. 未認証確認」を参照)。
+6. runner上の`cadence-xs/bin/check-deploy-connectivity.sh`で3つのAPIへ未認証POSTを送り、すべてHTTP 401であることを確認します。1件でも401以外の場合はworkflow全体を失敗させます(「/healthに依存しない疎通確認」節の「1. 未認証確認」を参照)。
 
 本番の`.env`はworkflowから作成・コピー・上書き・削除しません。既存の`.env`をそのまま使用します。SSHの秘密鍵・接続先・絶対パス・本番URLなどの値は、いずれもGitHub Secretsから取得し、リポジトリへは記録しません。
 
@@ -462,7 +505,7 @@ git push origin cadence-xs-v1.0.0
 3. 旧checkoutルートの`.env`を`<checkout-directory>/cadence-xs/.env`へ安全に移し、権限600と本番設定を維持します。移行先に既存`.env`があれば上書きせず確認します。環境変数注入で運用している場合は、その設定が新配置の実行でも有効であることを確認します。
 4. `<app-directory>`で「初回デプロイ」の手順3・7に従い、既存専用Composerによる依存関係の導入とマイグレーションを実行します。旧ルートの`vendor`は新配置から参照されません。
 5. 公開用`index.php`が既存シンボリックリンクであることを確認してから、リンク先を`<app-directory>/public/index.php`へ張り替えます。通常ファイルや想定外のリンクなら上書きせず停止します。`.htaccess`は新しい`<app-directory>/public/.htaccess`から通常ファイルとしてコピーします。
-6. 「/healthに依存しない疎通確認」に従い、未認証の2 APIが401を返すことと、利用者が許可した機能確認を行います。以後の更新は`cadence-xs-v*`タグpushで行います。
+6. 「/healthに依存しない疎通確認」に従い、未認証の3つのAPIが401を返すことと、利用者が許可した機能確認を行います。以後の更新は`cadence-xs-v*`タグpushで行います。
 
 自動デプロイは`.env`の移動と`index.php`のリンクの張り替えを行いません。旧リンクのままでは未認証疎通確認が失敗します。旧配置のcommitへ戻す場合は、旧ルートの`.env`・そのcommitの依存関係・公開リンク・`.htaccess`も旧配置へ戻してください。旧DBデータの再importは、この配置変更には不要です。
 
@@ -489,6 +532,7 @@ SSH host key verificationは`DEPLOY_SSH_KNOWN_HOSTS`を使って必ず有効な�
 
 ### ログの扱い
 
+- ETC利用明細通知の実行結果は既存DBに保存します。詳細は[ETC利用明細通知](#etc利用明細通知)を参照してください。
 - 現在のアプリケーションは、独自のログファイルを生成しません。`bootstrap/app.php`はSlimのエラーミドルウェアをログ出力無効(`logErrors: false`)で登録しており、Monolog等のロギングライブラリも導入していません(`composer.json`で確認済み)。
 - CLIコマンド(`bin/migrate.php`、`bin/check-slack.php`、`bin/check-imap.php`)の実行結果・エラーは、標準出力または標準エラーへ出力されるだけで、ファイルへは書き込みません。
 - HTTPアクセスの記録や、PHP/Apacheレベルの未捕捉エラーは、アプリケーションではなくXServer側のアクセスログ・エラーログで確認します。ただし、そのログの具体的な保存先(絶対パス)は、`docs/production-environment.md`を含め今回確認できた事実の範囲には含まれていません。**推測でパスを記載することはできないため、XServerのサーバーパネルまたは公式ドキュメントで確認してください。** 確認できた内容は、必要に応じて`docs/production-environment.md`へ追記することを想定しています。
@@ -521,9 +565,9 @@ API疎通確認の前に、Slack・IMAPそれぞれの外部サービスへの�
 
 #### 1. 未認証確認
 
-2つのAPIすべてが、Authorizationヘッダーなしで401を返すことを確認します。これで確認できるのは、ルーティングとBearer Token認証による拒否が機能していることです。`Authorization`ヘッダーが`.htaccess`のRewriteによってPHPまで到達しているかどうかは、この時点では確認できません(ヘッダーがまったく転送されていなくても、未指定の場合と同じ401になるためです)。ヘッダー転送の確認は、後述の「認証済み確認」で正しいBearer Tokenを使ったリクエストが成功することによって行います。
+メール・記念日・ETCの3つのAPIすべてが、Authorizationヘッダーなしで401を返すことを確認します。これで確認できるのは、ルーティングとBearer Token認証による拒否が機能していることです。`Authorization`ヘッダーが`.htaccess`のRewriteによってPHPまで到達しているかどうかは、この時点では確認できません(ヘッダーがまったく転送されていなくても、未指定の場合と同じ401になるためです)。ヘッダー転送の確認は、後述の「認証済み確認」で正しいBearer Tokenを使ったリクエストが成功することによって行います。
 
-`cadence-xs-v*`タグによる自動デプロイでは、デプロイ完了後にこの確認を`bin/check-deploy-connectivity.sh`が自動実行し、2件のいずれかが401以外の場合はGitHub Actions全体を失敗させます。このスクリプトはBearer Tokenを一切使用せず、Slack投稿・IMAP処理・DB更新などの副作用も発生させません。GitHub Actions専用ではなく、ローカルやSSH先から手動実行する場合にも同じスクリプトを再利用できます。
+`cadence-xs-v*`タグによる自動デプロイでは、デプロイ完了後にこの確認を`bin/check-deploy-connectivity.sh`が自動実行し、3件のいずれかが401以外の場合はGitHub Actions全体を失敗させます。このスクリプトはBearer Tokenを一切使用せず、Slack投稿・IMAP処理・DB更新などの副作用も発生させません。GitHub Actions専用ではなく、ローカルやSSH先から手動実行する場合にも同じスクリプトを再利用できます。
 
 ```shell
 bin/check-deploy-connectivity.sh https://<domain>
@@ -531,11 +575,12 @@ bin/check-deploy-connectivity.sh https://<domain>
 DEPLOY_BASE_URL=https://<domain> bin/check-deploy-connectivity.sh
 ```
 
-内部では次と同等のcurlリクエストを送り、2件とも`HTTP 401`であることを確認します(いずれか1件でも401以外なら非ゼロ終了します)。
+内部では次と同等のcurlリクエストを送り、3件とも`HTTP 401`であることを確認します(いずれか1件でも401以外なら非ゼロ終了します)。
 
 ```shell
 curl -i -X POST https://<domain>/api/mail/process
 curl -i -X POST https://<domain>/api/dating/notify
+curl -i -X POST https://<domain>/api/etc/notify
 ```
 
 #### 2. 認証済み確認

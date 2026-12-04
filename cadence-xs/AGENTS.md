@@ -4,7 +4,7 @@
 
 ## 役割・実行環境・作業の入口
 
-- 現在の役割はメール処理と記念日通知の認証付きHTTP APIです。機能・開発・検証・デプロイの詳細は[README](README.md)を参照してください。
+- 現在の役割はメール処理・記念日通知・ETC利用明細通知の認証付きHTTP APIです。機能・開発・検証・デプロイの詳細は[README](README.md)を参照してください。
 - 本番はXServerのPHP 8.5.5（CGI/FastCGI）とMySQL 5.7系を使用し、Docker化しません。CLIでは`/opt/php-8.5.5/bin/php`と既存の専用Composerを明示します。
 - 開発・検証のコマンドは`cadence-xs/`で実行します。ローカル開発はDocker Compose、通常の検証は`make check`（ルートからは`make -C cadence-xs check`）を使用します。開発用project名は`cadence-xs`です。
 - GitHub Actionsの検証処理は`.github/workflows/cadence-xs-ci.yaml`（`cadence-xs CI`）に配置します。Pull Requestとmainへのpushで必須チェック`cadence-xs-test`を起動し、`cadence-xs/`またはCI定義の変更がある場合だけ`make check`を実行します。無関係な変更では重い検証をスキップし、変更判定が成功すればジョブを成功させます。変更判定や検証の失敗はジョブの失敗とします。

@@ -2,11 +2,11 @@
 #
 # Side-effect-free post-deploy HTTP connectivity check.
 #
-# Sends an Authorization-header-less POST to the two Bearer-token-protected
+# Sends an Authorization-header-less POST to the Bearer-token-protected
 # APIs and verifies each responds HTTP 401. This only proves routing reaches
 # each endpoint and the Bearer-token-protected endpoint rejects an
 # unauthenticated request with 401; it never sends a real Bearer Token and
-# never triggers Slack posts, IMAP access, or database writes.
+# never triggers Slack posts, IMAP or ETC access, or database writes.
 #
 # Usage:
 #   bin/check-deploy-connectivity.sh <base-url>
@@ -27,6 +27,7 @@ fi
 ENDPOINTS=(
     "/api/mail/process"
     "/api/dating/notify"
+    "/api/etc/notify"
 )
 
 FAILED=0
@@ -48,4 +49,4 @@ if [ "${FAILED}" -ne 0 ]; then
     exit 1
 fi
 
-echo "Unauthenticated connectivity check succeeded (2/2 returned 401)."
+echo "Unauthenticated connectivity check succeeded (${#ENDPOINTS[@]}/${#ENDPOINTS[@]} returned 401)."
