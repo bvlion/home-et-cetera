@@ -6,6 +6,8 @@ namespace Bvlion\CadenceXs\Etc;
 
 use Bvlion\CadenceXs\Database\ConnectionFactory;
 use Bvlion\CadenceXs\Slack\SlackClient;
+use DateTimeImmutable;
+use DateTimeZone;
 use Throwable;
 use UnexpectedValueException;
 
@@ -23,14 +25,14 @@ final class EtcNotificationService
     /** @return array{success: bool, failure_reason: ?string, notification_error: ?string} */
     public function run(bool $shouldCheck = false): array
     {
+        $startedAt = new DateTimeImmutable('now', new DateTimeZone('UTC'));
         $startedNanoseconds = hrtime(true);
         try {
             $repository = new EtcNotificationRepository($this->connectionFactory->create());
-            $executionId = $repository->startExecution($shouldCheck);
         } catch (Throwable) {
             return [
                 'success' => false,
-                'failure_reason' => '実行ログを開始できませんでした。',
+                'failure_reason' => 'データベースに接続できませんでした。',
                 'notification_error' => null,
             ];
         }
@@ -38,7 +40,6 @@ final class EtcNotificationService
         $failureReason = null;
         $notificationError = null;
         $hasAcquiredCsv = false;
-        $shouldNotifyFailure = false;
         $hasSlackUsername = $this->settings['ETC_SLACK_USERNAME'] !== '';
         $isSuccessNotificationConfigured = $hasSlackUsername
             && $this->settings['ETC_SLACK_SUCCESS_CHANNEL_ID'] !== ''
@@ -53,12 +54,6 @@ final class EtcNotificationService
         try {
             $repository->deleteExpiredExecutions();
 
-            $stage = 'lock';
-            if (!$shouldCheck && !$repository->lockNotificationHistory()) {
-                throw new UnexpectedValueException('ETC通知はすでに実行中です。');
-            }
-
-            $shouldNotifyFailure = true;
             $stage = 'history_read';
             $beforeHash = $repository->findLatestHash();
             if ($beforeHash === null) {
@@ -95,7 +90,6 @@ final class EtcNotificationService
                 throw new UnexpectedValueException('取得範囲に保存済みハッシュと一致する明細がありません。');
             }
 
-            $shouldNotifyFailure = false;
             if ($shouldCheck || $difference['latestHash'] !== null) {
                 $stage = 'slack';
                 if (!$isSuccessNotificationConfigured || ($shouldCheck && !$isErrorNotificationConfigured)) {
@@ -110,7 +104,6 @@ final class EtcNotificationService
                     );
 
                     $stage = 'history_write';
-                    $shouldNotifyFailure = true;
                     $repository->recordHash($difference['latestHash']);
                 }
             }
@@ -126,7 +119,11 @@ final class EtcNotificationService
             };
         }
 
-        if ($failureReason !== null && $shouldNotifyFailure && !$shouldCheck) {
+        if (
+            !$shouldCheck
+            && $failureReason !== null
+            && in_array($stage, ['history_read', 'ETC', 'csv_parse', 'difference', 'history_write'], true)
+        ) {
             try {
                 if ($isErrorNotificationConfigured) {
                     $this->slackClient->postCustomMessage(
@@ -144,8 +141,9 @@ final class EtcNotificationService
         }
 
         try {
-            $repository->finishExecution(
-                $executionId,
+            $repository->recordExecution(
+                $startedAt,
+                $shouldCheck,
                 $hasAcquiredCsv,
                 $failureReason,
                 $notificationError,

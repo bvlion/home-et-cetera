@@ -76,6 +76,7 @@ final class EtcNotificationServiceTest extends TestCase
     {
         return [
             'new details' => ['new', false, true, true, ['success'], true],
+            'previous hash returns' => ['reappearing', false, true, true, ['success'], true],
             'no new details' => ['unchanged', false, true, true, [], false],
             'Slack rejection' => ['rejection', false, false, true, ['success'], false],
             'unexpected Slack reply' => ['invalid Slack reply', false, false, true, ['success'], false],
@@ -105,12 +106,14 @@ final class EtcNotificationServiceTest extends TestCase
             default => hash('sha256', self::OLD_DETAIL),
         };
         $repository = new EtcNotificationRepository($this->connection);
-        $repository->recordHash(str_repeat('a', 64), '2023-01-01 01:00:00', str_repeat('1', 40));
-        $repository->recordHash($originalHash, '2024-01-01 02:00:00', str_repeat('2', 40));
+        $olderHash = $scenario === 'reappearing' ? hash('sha256', self::NEW_DETAIL) : str_repeat('a', 64);
+        $repository->recordHash($originalHash, '2024-01-01 02:00:00');
+        $repository->recordHash($olderHash, '2023-01-01 01:00:00');
 
         $this->connection->exec(
-            'INSERT INTO etc_execution_log (started_at, is_check, exit_code) '
-            . 'VALUES (UTC_TIMESTAMP(6) - INTERVAL 91 DAY, 0, 0), (UTC_TIMESTAMP(6) - INTERVAL 89 DAY, 0, 0)',
+            'INSERT INTO etc_execution_log (started_at, is_check, is_csv_acquired, exit_code, elapsed_milliseconds) '
+            . 'VALUES (UTC_TIMESTAMP(6) - INTERVAL 91 DAY, 0, 1, 0, 10), '
+            . '(UTC_TIMESTAMP(6) - INTERVAL 89 DAY, 0, 1, 0, 10)',
         );
 
         $settings = self::SETTINGS;
@@ -193,13 +196,7 @@ final class EtcNotificationServiceTest extends TestCase
             $repository->findLatestHash(),
         );
         self::assertSame(
-            $shouldAdvanceHash ? 1 : 0,
-            $this->connection->query(
-                'SELECT COUNT(notified_at) FROM etc_notification_history WHERE source_commit IS NULL',
-            )->fetchColumn(),
-        );
-        self::assertSame(
-            $shouldAdvanceHash ? 3 : 2,
+            $shouldAdvanceHash && $scenario !== 'reappearing' ? 3 : 2,
             $this->connection->query('SELECT COUNT(*) FROM etc_notification_history')->fetchColumn(),
         );
         self::assertCount(4, $etcRequests);
@@ -231,7 +228,7 @@ final class EtcNotificationServiceTest extends TestCase
         $statement->execute(['id' => $this->lastExistingExecutionId]);
         $logs = $statement->fetchAll(PDO::FETCH_ASSOC);
         self::assertCount(2, $logs);
-        self::assertNull($logs[0]['elapsed_milliseconds']);
+        self::assertSame(10, $logs[0]['elapsed_milliseconds']);
         $log = $logs[1];
         self::assertSame((int) $shouldCheck, $log['is_check']);
         self::assertSame((int) $hasAcquiredCsv, $log['is_csv_acquired']);
@@ -240,23 +237,5 @@ final class EtcNotificationServiceTest extends TestCase
         self::assertSame($result['notification_error'], $log['notification_error']);
         self::assertIsInt($log['elapsed_milliseconds']);
         self::assertStringNotContainsString('private', (string) $log['failure_reason']);
-    }
-
-    public function testConcurrentExecutionStopsBeforeCommunication(): void
-    {
-        $repository = new EtcNotificationRepository($this->connection);
-        self::assertTrue($repository->lockNotificationHistory());
-
-        $transport = new MockHandler([new Response(200)]);
-        $client = new Client(['handler' => HandlerStack::create($transport)]);
-        $service = new EtcNotificationService(
-            $this->connectionFactory,
-            new EtcCsvClient($client),
-            new SlackClient($client, 'example-token'),
-            self::SETTINGS,
-        );
-
-        self::assertFalse($service->run()['success']);
-        self::assertCount(1, $transport);
     }
 }

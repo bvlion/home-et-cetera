@@ -133,7 +133,7 @@ docker compose run --rm --no-deps app php bin/check-slack.php
 
 ## ETC利用明細通知
 
-`POST /api/etc/notify` は `SCHEDULER_BEARER_TOKEN` で認証し、ETC利用照会サービスから取得したCSVを検証します。従来の明細順とSHA-256による差分判定を引き継ぎ、新着明細を1件のSlack投稿にまとめます。Slackの成功応答を確認した後に、新しいハッシュと通知日時を `etc_notification_history` に追加します。取得範囲に保存済みハッシュが見つからない場合は従来どおり取得範囲全体が通知対象です。初回の実行には移行元のハッシュ履歴の取込が必要です。
+`POST /api/etc/notify` は `SCHEDULER_BEARER_TOKEN` で認証し、ETC利用照会サービスから取得したCSVを検証します。従来の明細順とSHA-256による差分判定を引き継ぎ、新着明細を1件のSlack投稿にまとめます。Slackの成功応答を確認した後に、新しいハッシュと通知日時を `etc_notification_history` に保存します。同じハッシュを再度通知した場合は、最新の通知日時を保持します。取得範囲に保存済みハッシュが見つからない場合は従来どおり取得範囲全体が通知対象です。初回の実行には移行元のハッシュ履歴の取込が必要です。
 
 結果はJSONで返します。成功時はHTTP 200で `success` が `true` です。処理の失敗はHTTP 500で返し、安全な失敗理由を `failure_reason` に含めます。取得・解析の失敗や、Slack通知成功後にハッシュをDBへ保存できなかった場合は、既存のエラー通知先へ通知します。そのエラー通知も失敗した場合は `notification_error` に理由を返します。Slackの受領を確認できなかった場合や受領後にハッシュの保存が失敗した場合は、次回に同じ明細が通知される可能性があります。
 
@@ -160,7 +160,7 @@ docker compose run --rm --no-deps app php bin/check-slack.php
    git clone --no-checkout https://github.com/bvlion/etc-use-service-scraping.git /path/to/etc-use-service-scraping
    ```
 
-3. cadence-xsのディレクトリで次のコマンドを実行します。取込コマンドは `origin/main` を起点に、main上で `before_hash.txt` が変わったコミットを古い順に取り込みます。初期の空ファイルは読み飛ばし、各履歴の日時にGitのコミッター日時（UTC）を使います。取込後の差分判定は、mainの最新ハッシュから継続します。同じ履歴は再実行しても重複せず、異なる既存履歴がある場合は上書きせず失敗します。確認モードではCSV取得・解析、保存済みハッシュとの一致、Slack設定項目を確認し、結果を実行ログへ記録します。
+3. cadence-xsのディレクトリで、切り替え時に一度だけ次の取込を手動で実行します。旧 `main` の `before_hash.txt` の更新から、ハッシュごとの最新コミッター日時（UTC）を保存します。初期の空ファイルは読み飛ばします。取込が途中で失敗した場合は、同じ取込コマンドを再実行できます。取込後の差分判定は旧 `main` の最新ハッシュから継続します。続く `--check` でCSVの取得・解析、ハッシュの一致、Slack設定項目を確認します。
 
    ```shell
    /opt/php-8.5.5/bin/php bin/etc-notification.php --import-history /path/to/etc-use-service-scraping
@@ -170,7 +170,7 @@ docker compose run --rm --no-deps app php bin/check-slack.php
 4. 確認が成功したら、holidays-webhook-serverの既存の時間トリガーから、日本時間の毎時11分にBearer Token付きの `POST /api/etc/notify` を呼び出すよう設定します。ETC専用Cronは登録しません。
 5. 最初に新着が届いた際に、通知先・表示名・アイコン・文面とDBの履歴追加を照合します。`--check` はSlackに送信せず、通知成功時のハッシュ履歴も更新しないため、Botのチャンネル参加や投稿権限はこの本番確認に含めます。切り替え完了後に旧リポジトリへ移行先を案内し、Ruby版を公開アーカイブにします。
 
-通常実行と確認モードの実行ログは `etc_execution_log` にUTCの開始日時、CSV取得・解析の成否、終了コード、安全な失敗理由、所要時間を記録します。90日を過ぎた実行ログは次の実行時に自動削除します。認証情報・セッション情報・明細は記録しません。移行元のハッシュ履歴と通知成功履歴は削除対象外です。
+通常実行と確認モードは完了時に1件の実行ログを記録します。`etc_execution_log` にはUTCの開始日時、CSV取得・解析の成否、終了コード、安全な失敗理由、所要時間を記録します。90日を過ぎた実行ログは次の実行時に自動削除します。認証情報・セッション情報・明細は記録しません。移行元のハッシュ履歴と通知成功履歴は削除対象外です。
 
 ## API認証
 
