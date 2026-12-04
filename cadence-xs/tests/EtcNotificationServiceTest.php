@@ -75,14 +75,18 @@ final class EtcNotificationServiceTest extends TestCase
     public static function outcomes(): array
     {
         return [
-            'new details' => ['new', false, true, true, 'success', true],
-            'no new details' => ['unchanged', false, true, true, null, false],
-            'Slack rejection' => ['rejection', false, false, true, 'success', false],
-            'unexpected Slack reply' => ['invalid Slack reply', false, false, true, 'success', false],
-            'malformed CSV' => ['invalid CSV', false, false, false, 'error', false],
-            'check matches' => ['new', true, true, true, null, false],
-            'check hash missing from CSV' => ['unmatched', true, false, true, null, false],
-            'check Slack settings' => ['missing settings', true, false, true, null, false],
+            'new details' => ['new', false, true, true, ['success'], true],
+            'no new details' => ['unchanged', false, true, true, [], false],
+            'Slack rejection' => ['rejection', false, false, true, ['success'], false],
+            'unexpected Slack reply' => ['invalid Slack reply', false, false, true, ['success'], false],
+            'malformed CSV' => ['invalid CSV', false, false, false, ['error'], false],
+            'check matches' => ['new', true, true, true, [], false],
+            'check hash missing from CSV' => ['unmatched', true, false, true, [], false],
+            'check Slack settings' => ['missing settings', true, false, true, [], false],
+            'hash save fails after Slack success' => ['save fails', false, false, true, ['success', 'error'], false],
+            'hash save and error post fail' => [
+                'save and error post fail', false, false, true, ['success', 'error'], false,
+            ],
         ];
     }
 
@@ -92,7 +96,7 @@ final class EtcNotificationServiceTest extends TestCase
         bool $shouldCheck,
         bool $isSuccessful,
         bool $hasAcquiredCsv,
-        ?string $notificationType,
+        array $notificationTypes,
         bool $shouldAdvanceHash,
     ): void {
         $originalHash = match ($scenario) {
@@ -101,8 +105,8 @@ final class EtcNotificationServiceTest extends TestCase
             default => hash('sha256', self::OLD_DETAIL),
         };
         $repository = new EtcNotificationRepository($this->connection);
-        $repository->recordHash($originalHash, isImported: true);
-        self::assertNull($this->connection->query('SELECT notified_at FROM etc_notification_history')->fetchColumn());
+        $repository->recordHash(str_repeat('a', 64), '2023-01-01 01:00:00', str_repeat('1', 40));
+        $repository->recordHash($originalHash, '2024-01-01 02:00:00', str_repeat('2', 40));
 
         $this->connection->exec(
             'INSERT INTO etc_execution_log (started_at, is_check, exit_code) '
@@ -143,7 +147,16 @@ final class EtcNotificationServiceTest extends TestCase
             'invalid Slack reply' => '{"ok":true}',
             default => '{"ok":true,"ts":"1234567890.123456"}',
         };
-        $slackTransport = HandlerStack::create(new MockHandler([new Response(200, [], $slackReply)]));
+        $slackResponses = [new Response(200, [], $slackReply)];
+        $shouldFailHashSave = in_array($scenario, ['save fails', 'save and error post fail'], true);
+        if ($shouldFailHashSave) {
+            $slackResponses[] = new Response(
+                200,
+                [],
+                $scenario === 'save and error post fail' ? '{"ok":false}' : $slackReply,
+            );
+        }
+        $slackTransport = HandlerStack::create(new MockHandler($slackResponses));
         $slackRequests = [];
         $slackTransport->push(Middleware::history($slackRequests));
         $service = new EtcNotificationService(
@@ -153,18 +166,40 @@ final class EtcNotificationServiceTest extends TestCase
             $settings,
         );
 
-        $result = $service->run($shouldCheck);
+        if ($shouldFailHashSave) {
+            $this->connection->exec(
+                "CREATE TRIGGER example_etc_fail_hash_save BEFORE INSERT ON etc_notification_history "
+                    . "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'private write failure'",
+            );
+        }
+        try {
+            $result = $service->run($shouldCheck);
+        } finally {
+            if ($shouldFailHashSave) {
+                $this->connection->exec('DROP TRIGGER example_etc_fail_hash_save');
+            }
+        }
+
         self::assertSame($isSuccessful, $result['success']);
+        if ($shouldFailHashSave) {
+            self::assertSame('Slack通知後に利用明細ハッシュを保存できませんでした。', $result['failure_reason']);
+        }
+        self::assertSame(
+            $scenario === 'save and error post fail' ? 'Slackエラー通知の成功を確認できませんでした。' : null,
+            $result['notification_error'],
+        );
         self::assertSame(
             $shouldAdvanceHash ? hash('sha256', self::NEW_DETAIL) : $originalHash,
             $repository->findLatestHash(),
         );
         self::assertSame(
             $shouldAdvanceHash ? 1 : 0,
-            $this->connection->query('SELECT COUNT(notified_at) FROM etc_notification_history')->fetchColumn(),
+            $this->connection->query(
+                'SELECT COUNT(notified_at) FROM etc_notification_history WHERE source_commit IS NULL',
+            )->fetchColumn(),
         );
         self::assertSame(
-            $shouldAdvanceHash ? 2 : 1,
+            $shouldAdvanceHash ? 3 : 2,
             $this->connection->query('SELECT COUNT(*) FROM etc_notification_history')->fetchColumn(),
         );
         self::assertCount(4, $etcRequests);
@@ -177,10 +212,10 @@ final class EtcNotificationServiceTest extends TestCase
         self::assertSame('', (string) $etcRequests[2]['request']->getBody());
         self::assertSame(75.0, $etcRequests[0]['options']['timeout']);
 
-        self::assertCount($notificationType === null ? 0 : 1, $slackRequests);
-        if ($notificationType !== null) {
+        self::assertCount(count($notificationTypes), $slackRequests);
+        foreach ($notificationTypes as $index => $notificationType) {
             $isError = $notificationType === 'error';
-            $request = $slackRequests[0]['request'];
+            $request = $slackRequests[$index]['request'];
             self::assertSame('https://slack.com/api/chat.postMessage', (string) $request->getUri());
             self::assertSame([
                 'channel' => $isError ? 'C0000000002' : 'C0000000001',
@@ -202,6 +237,7 @@ final class EtcNotificationServiceTest extends TestCase
         self::assertSame((int) $hasAcquiredCsv, $log['is_csv_acquired']);
         self::assertSame($isSuccessful ? 0 : 1, $log['exit_code']);
         self::assertSame($result['failure_reason'], $log['failure_reason']);
+        self::assertSame($result['notification_error'], $log['notification_error']);
         self::assertIsInt($log['elapsed_milliseconds']);
         self::assertStringNotContainsString('private', (string) $log['failure_reason']);
     }

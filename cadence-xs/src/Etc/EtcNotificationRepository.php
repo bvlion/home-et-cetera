@@ -29,15 +29,19 @@ final class EtcNotificationRepository
         return $hash === false ? null : $hash;
     }
 
-    public function recordHash(string $hash, bool $isImported): void
+    public function recordHash(string $hash, ?string $notifiedAt = null, ?string $sourceCommit = null): void
     {
         $statement = $this->connection->prepare(
             <<<'SQL'
-                INSERT INTO etc_notification_history (usage_hash, notified_at)
-                VALUES (:usage_hash, IF(:is_imported = 1, NULL, UTC_TIMESTAMP(6)))
+                INSERT INTO etc_notification_history (usage_hash, notified_at, source_commit)
+                VALUES (:usage_hash, COALESCE(:notified_at, UTC_TIMESTAMP(6)), :source_commit)
                 SQL,
         );
-        $statement->execute(['usage_hash' => $hash, 'is_imported' => (int) $isImported]);
+        $statement->execute([
+            'usage_hash' => $hash,
+            'notified_at' => $notifiedAt,
+            'source_commit' => $sourceCommit,
+        ]);
     }
 
     public function startExecution(bool $shouldCheck): int

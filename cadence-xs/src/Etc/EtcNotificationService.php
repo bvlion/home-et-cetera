@@ -110,7 +110,8 @@ final class EtcNotificationService
                     );
 
                     $stage = 'history_write';
-                    $repository->recordHash($difference['latestHash'], isImported: false);
+                    $shouldNotifyFailure = true;
+                    $repository->recordHash($difference['latestHash']);
                 }
             }
         } catch (UnexpectedValueException $exception) {
@@ -151,7 +152,7 @@ final class EtcNotificationService
                 intdiv(hrtime(true) - $startedNanoseconds, 1_000_000),
             );
         } catch (Throwable) {
-            $failureReason = '実行ログを完了できませんでした。';
+            $failureReason ??= '実行ログを完了できませんでした。';
         }
 
         return [
