@@ -382,14 +382,12 @@ make db-wipe CONFIRM=yes
 
 ## 本番デプロイ
 
-XServerでは既定のGit 1.8.3.1を使用します。 [本番実行環境](docs/production-environment.md#git)
-
-`cadence-xs-v*`形式のGitタグ(例: `cadence-xs-v1.0.0`)をpushすると、GitHub Actions(`.github/workflows/cadence-xs-deploy.yaml`)がそのタグの指すcommitから`cadence-xs/`だけをXServer本番環境へ自動デプロイします。他サービス用のタグ、従来の`v*`タグ、`main`へのpushやPull Requestではデプロイされません。初回の環境構築(「初回デプロイ」節)は引き続き手動で行いますが、以降の更新デプロイは`cadence-xs-v*`タグのpushだけで完了します。詳細は「自動デプロイ(`cadence-xs-v*`タグpush)」節を参照してください。
+`cadence-xs-v*`形式のタグをpushすると、GitHub Actionsがそのタグの`cadence-xs/`を取得し、SSH経由の`rsync`でXServerへ配備します。タグのソース取得と配備commitの記録はActions上で行います。初回のサーバー設定を済ませた後は、タグのpushで配備を実行します。切り戻しはActionsから既存タグを指定します。
 
 ### 配置の考え方
 
 - ドメインのドキュメントルート(`public_html`)は固定であり、変更できません。ここには公開してよいファイルだけを置きます。
-- Gitリポジトリは、アカウントホーム配下かつ`public_html`外へ配置し、作業ツリーには`cadence-xs/`だけを反映します。以下ではcheckoutのルートを`<checkout-directory>`、サービス本体の`<checkout-directory>/cadence-xs`を`<app-directory>`と表記します。アプリ本体(`bootstrap`、`src`、`vendor`、`composer.*`、`database`、`bin`、`.env`など)は`<app-directory>`内にあります。実際の絶対パスはリポジトリへ記載しません。
+- アカウントホーム配下で`public_html`の外にある配備先の親ディレクトリを`<deploy-directory>`と表記します。`<app-directory>`は`<deploy-directory>/cadence-xs`です。アプリ本体と`.env`はこのディレクトリに配置します。実際の絶対パスはGitHub Secretsで管理します。
 - `public_html`には次の2つだけを配置します。
   - `index.php`: `<app-directory>/public/index.php`へのシンボリックリンク
   - `.htaccess`: `<app-directory>/public/.htaccess`をコピーした通常ファイル
@@ -397,15 +395,10 @@ XServerでは既定のGit 1.8.3.1を使用します。 [本番実行環境](docs
 
 ### 初回デプロイ
 
-1. SSHでログインし、`<checkout-directory>`を作成してcheckoutせずにリポジトリを取得します。`<release-tag>`には、このデプロイ方式を含む`cadence-xs-v*`形式のリリースタグを指定し、`cadence-xs/`だけを反映します。
+1. SSHでログインし、公開領域外に`<app-directory>`を作成します。このディレクトリの親を`DEPLOY_PATH`に指定します。
 
     ```shell
-    mkdir -p <checkout-directory>
-    cd <checkout-directory>
-    git clone --no-checkout https://github.com/bvlion/home-et-cetera.git .
-    git fetch origin tag <release-tag>
-    git checkout <release-tag> -- cadence-xs/
-    git reset --mixed --quiet <release-tag>
+    mkdir -p '<app-directory>'
     ```
 
 2. 専用のComposerを、検証済みチェックサムでcadence-xs専用の非公開ツールディレクトリへ配置します。共有Composerは使用・更新しません。Composerの公式インストーラー検証手順に沿って、ダウンロード・SHA-384検証・インストール・後始末を1つのスクリプトで実行します。処理全体をサブシェル`( ... )`で囲んでいるため、途中で失敗しても現在のSSH接続(親シェル)は終了しません。ツールディレクトリの絶対パスは、貼り付け後の対話プロンプトで入力します(コマンド内に埋め込みません)。
@@ -458,59 +451,32 @@ XServerでは既定のGit 1.8.3.1を使用します。 [本番実行環境](docs
 
     `trap`により、成功・失敗のいずれでも`composer-setup.php`は削除されます。署名取得失敗、ダウンロード失敗、ファイル不在、署名計算失敗、署名不一致、Composerインストール失敗のいずれかが起きた場合はサブシェル内で非ゼロの終了コードとなり、インストールへは進みません。`COMPOSER_SETUP_STATUS`が`0`であることを確認してから次の手順へ進んでください。
 
-3. 本番用の依存関係をインストールします。開発用パッケージを含めず、`composer.lock`の内容どおりに導入します。`<tools-directory>`には、手順2で入力したツールディレクトリと同じ絶対パスを指定してください。
+3. `<app-directory>/.env`を作成し、「環境設定」と「ETC利用明細通知」節に従って本番値を設定します。キーの一覧は配備するタグの`cadence-xs/.env.example`で確認できます。作成した`.env`の権限は600にします。
+4. `public_html`に、配備後の`<app-directory>/public/index.php`を指すシンボリックリンクを作成します。`.htaccess`は配備時に通常ファイルとしてコピーします。
 
     ```shell
-    cd <app-directory>
-    /opt/php-8.5.5/bin/php <tools-directory>/composer.phar install --no-dev --optimize-autoloader --classmap-authoritative
+    ln -s '<app-directory>/public/index.php' '<public_html-directory>/index.php'
     ```
 
-    `--optimize-autoloader --classmap-authoritative`は、デプロイのたびに`composer install`を実行する運用と整合するため採用します。コードの変更後に依存関係を更新し忘れると、追加したクラスが読み込めなくなる点に注意してください。
-
-4. `.env`を配置します。値は`.env.example`をコピーし、この文書の「環境設定」節の一覧に従って本番値を設定します。実際の値はコミットしません。
-
-    ```shell
-    cp .env.example .env
-    chmod 600 .env
-    ```
-
-5. `public_html`側に、公開してよい2ファイルだけを配置します。`index.php`はシンボリックリンク、`.htaccess`は通常ファイルとしてコピーします。`public_html`内に他のファイルは置きません。
-
-    ```shell
-    ln -s <app-directory>/public/index.php <public_html-directory>/index.php
-    cp <app-directory>/public/.htaccess <public_html-directory>/.htaccess
-    ```
-
-6. 権限を設定します。一般的な作りに寄せるなら、ディレクトリは755、ファイルは644、`.env`は600を目安にします。この権限で本番のHTTP実行環境から読み取れるかは、後述の「疎通確認」で確認してください。想定と異なるエラーが出た場合は、実際の実行ユーザー・グループに合わせて調整が必要です。具体的な必要権限は`docs/production-environment.md`に記載がなく、本手順書だけでは確定できません。
-
-7. マイグレーションを適用します(「データベースとマイグレーション」節を参照)。
-
-    ```shell
-    /opt/php-8.5.5/bin/php bin/migrate.php
-    ```
-
-8. 「/healthに依存しない疎通確認」を実施します。
+5. 「必要なGitHub Secrets」を登録し、新しい`cadence-xs-v*`タグをpushします。Actionsの配備と未認証疎通確認の成功を確認します。
 
 ### 自動デプロイ(`cadence-xs-v*`タグpush)
 
 `cadence-xs-v*`形式のタグをpushすると、GitHub Actions(`.github/workflows/cadence-xs-deploy.yaml`)が次を自動実行します。
 
-1. 本番の`<checkout-directory>/cadence-xs`内にtracked変更がないことを確認します。ある場合は上書きせずデプロイを失敗させます。ルートファイルなど、サービス外の変更・削除は確認対象にしません。
-2. pushされたタグをfetchし、そのタグが最終的に指すcommit(軽量タグ・annotated tagのいずれでも同じ結果になります)がrunnerで確定したcommitと一致することを確認します。対象タグで削除された`cadence-xs/`内のtrackedファイルを`git rm`で削除し、そのcommitの`cadence-xs/`だけを`git checkout`で反映します。その後、`git reset --mixed --quiet`でHEADとindexをデプロイ済みcommitへ合わせます。このresetは作業ツリーのファイルを書き換えません。他のパスは更新・復元・削除せず、実行時点の`origin/main`も使用しません。
-3. `<checkout-directory>/cadence-xs`へ移動し、`DEPLOY_COMPOSER_PATH`のcadence-xs専用Composerと`/opt/php-8.5.5/bin/php`を使い、`composer.lock`に基づいて`--no-dev --optimize-autoloader --classmap-authoritative`で本番依存をインストールします。
-4. `/opt/php-8.5.5/bin/php bin/migrate.php`で未適用マイグレーションを適用します。
-5. `<app-directory>/public/.htaccess`を`public_html`側へ上書きコピーします。`index.php`のシンボリックリンクは初回作成時のものを再利用します。
-6. runner上の`cadence-xs/bin/check-deploy-connectivity.sh`で3つのAPIへ未認証POSTを送り、すべてHTTP 401であることを確認します。1件でも401以外の場合はworkflow全体を失敗させます(「/healthに依存しない疎通確認」節の「1. 未認証確認」を参照)。
-
-本番の`.env`はworkflowから作成・コピー・上書き・削除しません。既存の`.env`をそのまま使用します。SSHの秘密鍵・接続先・絶対パス・本番URLなどの値は、いずれもGitHub Secretsから取得し、リポジトリへは記録しません。
+1. runnerがpushイベントのcommitを取得します。手動のRun workflowでは、入力した既存の`cadence-xs-v*`タグを取得します。
+2. SSHのホスト鍵を照合し、`rsync`で対象の`cadence-xs/`を`<app-directory>`へ転送します。タグからなくなった配備対象のファイルも削除します。`.env`、`.env.*`（`.env.example`を除く）、`vendor`、`composer.phar`、`database/dumps`、`.git`、PHPUnitのキャッシュは転送と削除の対象外です。
+3. XServerの`<app-directory>`で、`/opt/php-8.5.5/bin/php`と専用Composerを使い、`composer install --no-dev --optimize-autoloader --classmap-authoritative`を実行します。次に`bin/migrate.php`で未適用のマイグレーションを適用し、既存の適用履歴を引き継ぎます。
+4. `<app-directory>/public/.htaccess`を公開ディレクトリへコピーし、既存の`index.php`のリンクを使います。
+5. runnerの`bin/check-deploy-connectivity.sh`が3つのAPIへ未認証POSTを送り、すべてHTTP 401であることを確認します。配備結果にはタグとcommitを記録します。
 
 #### 通常のリリース手順
 
 リリースしたいcommitへタグを作成してpushするだけで、そのcommitの`cadence-xs/`が本番へ反映されます。
 
 ```shell
-git tag cadence-xs-v1.0.0
-git push origin cadence-xs-v1.0.0
+git tag cadence-xs-v1.0.1
+git push origin cadence-xs-v1.0.1
 ```
 
 #### 必要なGitHub Secrets
@@ -524,61 +490,25 @@ git push origin cadence-xs-v1.0.0
 | `DEPLOY_SSH_USER` | SSH接続ユーザー名 |
 | `DEPLOY_SSH_PRIVATE_KEY` | cadence-xsデプロイ専用のSSH秘密鍵 |
 | `DEPLOY_SSH_KNOWN_HOSTS` | 接続先のhost keyを検証するためのknown_hostsエントリ |
-| `DEPLOY_PATH` | 本番リポジトリcheckoutのルート(`<checkout-directory>`)の絶対パス。`cadence-xs`は付けない |
+| `DEPLOY_PATH` | 公開領域外の親ディレクトリ（`<deploy-directory>`）の絶対パス。配備先はその配下の`cadence-xs/` |
 | `DEPLOY_COMPOSER_PATH` | 本番に配置済みのcadence-xs専用Composer(`composer.phar`)の絶対パス |
 | `DEPLOY_PUBLIC_PATH` | 公開ディレクトリ(`public_html`)の絶対パス |
 | `DEPLOY_BASE_URL` | デプロイ後の未認証疎通確認に使用する本番URL |
 
-`DEPLOY_PUBLIC_PATH`はIssue #60に列挙されていた既存Secret一覧には含まれていない追加のSecretです。`DEPLOY_PATH`はドキュメントルート外にあるcheckoutのルートの絶対パスであり、「配置の考え方」節のとおり公開ディレクトリ(`public_html`)とは別の場所にあるため、`DEPLOY_PATH`から`public_html`の絶対パスを安全に推測して組み立てることはできません。`cadence-xs/public/.htaccess`を`public_html`側へ反映するために、公開ディレクトリの絶対パスを保持する専用のSecretとして追加しています。
+SSH鍵とホスト鍵はcadence-xsの既存設定を使用します。初めて設定する場合は、配備専用のSSH鍵を作成して公開鍵をXServerへ登録します。サーバーで `rsync --version` を実行し、利用できることを確認します。公開先は`DEPLOY_PUBLIC_PATH`で指定します。配備先・公開先・Composerのパスと本番URLはGitHub Secretsで管理します。
 
-#### 旧ルート配置からの初回切り替え（Issue #87・利用者側の作業）
+#### 既存環境からの切り替え
 
-この配置変更を含むタグを通常どおりpushする前に、利用者が本番の切り替えを行ってください。既存checkoutの絶対パス、専用Composerのパス、公開先、URL、GitHub Secrets、Slack App・Bot、DB、APIの認証値は継続利用します。サービス名変更だけを理由に再作成する必要はありません。
+1. 旧方式からの切り替えでは、既存の`DEPLOY_PATH`、公開先、専用Composer、DB、APIの認証値を引き継ぎます。現在の`<app-directory>`と公開用`index.php`のリンク先を確認します。従来のGit管理ディレクトリは現在の場所に置いたままにできます。
+2. Issue #87以前の配置を使用している場合は、`<app-directory>`を作成し、旧ルートの`.env`をバックアップしてから`<app-directory>/.env`に配置します。既存の`.env`がある場合は内容を確認し、運用値を引き継ぎます。メンテナンス時間内に公開用`index.php`のリンク先を`<app-directory>/public/index.php`へ切り替えます。
+3. `<app-directory>`内で上記の除外パス以外に独自の設定やデータを保管している場合は、初回配備前に公開領域外かつ配備先の外へ移します。
+4. 新方式を含むcommitに新しい`cadence-xs-v*`タグを付けてpushし、Actionsの配備と疎通確認を確認します。DBと適用済みマイグレーションの履歴は同じものを使用します。ETC履歴の初期投入は「本番切り替え」の手順に従います。
 
-1. 既存checkoutと公開用`index.php`のリンク先を確認し、非公開の場所へ既存`.env`を権限600でバックアップします。旧配置の安定commitも記録します。切り替え中は旧`public/index.php`が消えるため、停止を伴う作業時間を確保します。
-2. tracked変更がないことを確認し、配置変更を含むリリース対象commitをfetchしてcheckoutします。`git reset --hard`や`git clean`は使用しません。
-3. 旧checkoutルートの`.env`を`<checkout-directory>/cadence-xs/.env`へ安全に移し、権限600と本番設定を維持します。移行先に既存`.env`があれば上書きせず確認します。環境変数注入で運用している場合は、その設定が新配置の実行でも有効であることを確認します。
-4. `<app-directory>`で「初回デプロイ」の手順3・7に従い、既存専用Composerによる依存関係の導入とマイグレーションを実行します。旧ルートの`vendor`は新配置から参照されません。
-5. 公開用`index.php`が既存シンボリックリンクであることを確認してから、リンク先を`<app-directory>/public/index.php`へ張り替えます。通常ファイルや想定外のリンクなら上書きせず停止します。`.htaccess`は新しい`<app-directory>/public/.htaccess`から通常ファイルとしてコピーします。
-6. 「/healthに依存しない疎通確認」に従い、未認証の3つのAPIが401を返すことと、利用者が許可した機能確認を行います。以後の更新は`cadence-xs-v*`タグpushで行います。
+### 切り戻し
 
-自動デプロイは`.env`の移動と`index.php`のリンクの張り替えを行いません。旧リンクのままでは未認証疎通確認が失敗します。旧配置のcommitへ戻す場合は、旧ルートの`.env`・そのcommitの依存関係・公開リンク・`.htaccess`も旧配置へ戻してください。旧DBデータの再importは、この配置変更には不要です。
-
-SSH host key verificationは`DEPLOY_SSH_KNOWN_HOSTS`を使って必ず有効な状態で行い、`StrictHostKeyChecking=no`等での無効化は行いません。
-
-#### 不要ファイルの初回削除（Issue #92・利用者側の作業）
-
-既存環境では、利用者が初回のみ不要なルートのモノレポ管理用ファイル（ルートの`README.md`、`AGENTS.md`、`.github/`など）や旧配置由来の残存物を確認して削除します。`<checkout-directory>/.git`はタグのfetchとデプロイ済みcommitの記録に必要なため残します。稼働中の`cadence-xs/`（`.env`、`vendor`を含む）、専用Composer、公開ディレクトリと`index.php`のリンクも維持します。自動デプロイは不要ファイルを削除せず、削除済みのサービス外ファイルを復元しません。
-
-サービス外のtrackedファイルを削除すると、リポジトリ全体の`git status`には削除が表示されます。この状態でも自動デプロイは成立します。以後、本番でリポジトリ全体をcheckoutすると不要ファイルが再配置されるため、サービスだけを反映する手順を使用してください。
-
-#### 初回設定(利用者側の作業)
-
-1. cadence-xsデプロイ専用のSSH鍵ペアを作成します。
-2. 作成した公開鍵を、XServer側の対象アカウントのSSH認証(`~/.ssh/authorized_keys`)へ登録します。
-3. 上記の必要なGitHub Secretsをすべて登録します。
-4. `cadence-xs-v*`形式のタグを作成・pushし、GitHub Actionsのデプロイが成功することを確認します。
-
-### 失敗時にどこまで戻すか
-
-- **アプリコード**は、`git log`や過去のデプロイ実行結果で直前の安定commitを確認して戻します。`<checkout-directory>`で`cadence-xs/`内にtracked変更がないことを確認し、次のコマンドの`<直前のcommit>`を置き換えて実行します。
-
-    ```shell
-    (
-        set -euo pipefail
-        target_commit='<直前のcommit>'
-        git diff --no-renames --name-only --diff-filter=D -z HEAD "$target_commit" -- cadence-xs/ |
-            while IFS= read -r -d '' deleted_path; do
-                git --literal-pathspecs rm -- "$deleted_path"
-            done
-        git checkout "$target_commit" -- cadence-xs/
-        git reset --mixed --quiet "$target_commit"
-    )
-    ```
-
-    そのcommit時点の`composer.lock`に合わせて`composer install`を再実行し、`.htaccess`をコピーして未認証疎通確認を行います。旧ルート配置へ戻す場合は、前述のIssue #87の注意事項に従います。
-- **マイグレーション**: `bin/migrate.php`にロールバック機能はありません。マイグレーション適用後に問題が起きた場合は、データベースのバックアップからの復元、または追加のマイグレーションでの是正を検討し、適用済みのマイグレーションファイルは変更しません。
-- **公開ファイル**: `public_html`側は`index.php`のシンボリックリンクと`.htaccess`の通常ファイルの2つだけのため、問題が起きた場合は`index.php`のリンクを削除する、または`.htaccess`を退避すれば公開を止められます。
+1. 過去の成功した配備ログで戻すタグを確認します。GitHub Actionsの`cadence-xs Production Deploy`でRun workflowを選び、ブランチを`main`、`release_tag`をその既存の`cadence-xs-v*`タグに指定します。
+2. Actionsがそのタグの`cadence-xs/`を配備し、専用Composerで依存関係を合わせます。未適用マイグレーションの確認、公開用`.htaccess`の反映、未認証疎通確認も同じworkflowで実行します。
+3. DBに適用済みの変更は保持されます。戻すアプリが現在のスキーマに対応していることを、切り戻し前に確認してください。DBの復旧が必要な場合は、別途バックアップからの復元や追加マイグレーションを検討します。
 
 ### ログの扱い
 
@@ -617,7 +547,7 @@ API疎通確認の前に、Slack・IMAPそれぞれの外部サービスへの�
 
 メール・記念日・ETCの3つのAPIすべてが、Authorizationヘッダーなしで401を返すことを確認します。これで確認できるのは、ルーティングとBearer Token認証による拒否が機能していることです。`Authorization`ヘッダーが`.htaccess`のRewriteによってPHPまで到達しているかどうかは、この時点では確認できません(ヘッダーがまったく転送されていなくても、未指定の場合と同じ401になるためです)。ヘッダー転送の確認は、後述の「認証済み確認」で正しいBearer Tokenを使ったリクエストが成功することによって行います。
 
-`cadence-xs-v*`タグによる自動デプロイでは、デプロイ完了後にこの確認を`bin/check-deploy-connectivity.sh`が自動実行し、3件のいずれかが401以外の場合はGitHub Actions全体を失敗させます。このスクリプトはBearer Tokenを一切使用せず、Slack投稿・IMAP処理・DB更新などの副作用も発生させません。GitHub Actions専用ではなく、ローカルやSSH先から手動実行する場合にも同じスクリプトを再利用できます。
+`cadence-xs-v*`タグpushと手動切り戻しでは、配備後にこの確認を`bin/check-deploy-connectivity.sh`が自動実行し、3件のいずれかが401以外の場合はGitHub Actions全体を失敗させます。このスクリプトはBearer Tokenを一切使用せず、Slack投稿・IMAP処理・DB更新などの副作用も発生させません。GitHub Actions専用ではなく、ローカルやSSH先から手動実行する場合にも同じスクリプトを再利用できます。
 
 ```shell
 bin/check-deploy-connectivity.sh https://<domain>
@@ -635,7 +565,7 @@ curl -i -X POST https://<domain>/api/etc/notify
 
 #### 2. 認証済み確認
 
-この確認は`cadence-xs-v*`タグによる自動デプロイには含まれません。正規のBearer Tokenを使った本番APIの実行、`bin/check-slack.php`による実際のSlack投稿、IMAPでのメール既読化・移動などの副作用を伴う確認は、デプロイのたびに自動実行せず、必要な場合だけ利用者が手動で行います。
+この確認は`cadence-xs-v*`タグpushと手動切り戻しには含まれません。正規のBearer Tokenを使った本番APIの実行、`bin/check-slack.php`による実際のSlack投稿、IMAPでのメール既読化・移動などの副作用を伴う確認は、デプロイのたびに自動実行せず、必要な場合だけ利用者が手動で行います。
 
 副作用(実際のSlack投稿・メールの既読化や移動)を発生させない状態を用意したうえで、正規のBearer Tokenを付与して確認します。正しいBearer Tokenを付与したリクエストが期待どおりの応答を返すことにより、`Authorization`ヘッダーが`.htaccess`のRewriteを経由してPHPまで到達していることも合わせて確認できます。
 
