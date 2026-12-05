@@ -107,8 +107,13 @@ final class EtcNotificationServiceTest extends TestCase
         };
         $repository = new EtcNotificationRepository($this->connection);
         $olderHash = $scenario === 'reappearing' ? hash('sha256', self::NEW_DETAIL) : str_repeat('a', 64);
-        $repository->recordHash($originalHash, '2024-01-01 02:00:00');
-        $repository->recordHash($olderHash, '2023-01-01 01:00:00');
+        $historyStatement = $this->connection->prepare(
+            <<<'SQL'
+                INSERT INTO etc_notification_history (usage_hash, notified_at)
+                VALUES (:original_hash, '2024-01-01 02:00:00'), (:older_hash, '2023-01-01 01:00:00')
+                SQL,
+        );
+        $historyStatement->execute(['original_hash' => $originalHash, 'older_hash' => $olderHash]);
 
         $this->connection->exec(
             'INSERT INTO etc_execution_log (started_at, is_check, is_csv_acquired, exit_code, elapsed_milliseconds) '
