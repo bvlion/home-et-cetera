@@ -26,16 +26,14 @@ foreach ($etcEnvironmentVariables as $setting) {
 }
 
 $databaseConfiguration = $configuration['database'];
-$etcConnectionFactory = new ConnectionFactory(
-    $databaseConfiguration['host'],
-    $databaseConfiguration['port'],
-    $databaseConfiguration['name'],
-    $databaseConfiguration['user'],
-    $databaseConfiguration['password'],
-);
-
 return new EtcNotificationService(
-    $etcConnectionFactory,
+    new ConnectionFactory(
+        $databaseConfiguration['host'],
+        $databaseConfiguration['port'],
+        $databaseConfiguration['name'],
+        $databaseConfiguration['user'],
+        $databaseConfiguration['password'],
+    ),
     new EtcCsvClient(new Client()),
     new SlackClient(new Client(), $configuration['slack']['bot_token']),
     $etcSettings,

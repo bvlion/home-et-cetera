@@ -41,7 +41,7 @@ HTMLメール内の画像をPDFへ描画するため、PHPの`gd`拡張も必要
 ## Git
 
 - XServerの既定のGitは `/usr/bin/git` で、確認済みのバージョンは1.8.3.1である。 [Issue #153](https://github.com/bvlion/home-et-cetera/issues/153)
-- デプロイとETC履歴取込には、既定のGitを使用する。
+- デプロイとETC履歴の手動抽出には、既定のGitを使用する。
 
 ## 配置構成
 

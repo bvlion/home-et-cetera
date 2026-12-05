@@ -154,21 +154,54 @@ docker compose run --rm --no-deps app php bin/check-slack.php
 ### 本番切り替え
 
 1. 既存のcadence-xsデプロイ手順で配備し、マイグレーションの適用を確認します。ETC設定を投入し、既存Botを従来の新着・エラー通知先へ招待します。
-2. 旧GitHub Actionsの取得経路と、稼働中の旧ETC用Cronがあれば停止します。進行中の取得が完了したことを確認し、最後のSlack通知と照合したうえで、旧リポジトリの全履歴を公開領域と作業ツリーの外に取得します。すでに全履歴をclone済みの場合は、移行元のディレクトリで `git fetch origin` を実行し、`origin/main` を最新にしてください。
+2. 旧GitHub Actionsの取得経路と、稼働中の旧ETC用Cronがあれば停止します。進行中の取得が完了したことを確認し、最後のSlack通知と照合したうえで、旧リポジトリの全履歴を公開領域と作業ツリーの外に取得します。履歴を省略するオプションは使いません。すでに全履歴をclone済みの場合は、移行元のディレクトリで `git fetch origin` を実行し、`origin/main` を最新にしてください。
 
    ```shell
    git clone --no-checkout https://github.com/bvlion/etc-use-service-scraping.git /path/to/etc-use-service-scraping
    ```
 
-3. cadence-xsのディレクトリで、切り替え時に一度だけ次の取込を手動で実行します。旧 `main` の `before_hash.txt` の更新から、ハッシュごとの最新コミッター日時（UTC）を保存します。初期の空ファイルは読み飛ばします。取込が途中で失敗した場合は、同じ取込コマンドを再実行できます。取込後の差分判定は旧 `main` の最新ハッシュから継続します。続く `--check` でCSVの取得・解析、ハッシュの一致、Slack設定項目を確認します。
+3. 切り替え時に一度だけ、旧 `main` の `before_hash.txt` の更新から、ハッシュとコミッター日時（UTC）を抜き出します。次のコマンドは初期の空ファイルを除き、SQLの値の一覧を非公開の作業ディレクトリに保存します。抽出が正常に終わり、値が出力されたことを確認してから投入に進みます。
 
    ```shell
-   /opt/php-8.5.5/bin/php bin/etc-notification.php --import-history /path/to/etc-use-service-scraping
+   (
+       set -euo pipefail
+       umask 077
+       cd /path/to/etc-use-service-scraping
+       git log --first-parent --format='%H %ct' refs/remotes/origin/main -- before_hash.txt |
+           while read -r commit committed_at; do
+               usage_hash=$(git show "$commit:before_hash.txt")
+               [ -n "$usage_hash" ] || continue
+               [[ "$usage_hash" =~ ^[0-9a-f]{64}$ ]]
+               notified_at=$(date -u -d "@$committed_at" '+%Y-%m-%d %H:%M:%S')
+               printf "('%s', '%s'),\n" "$usage_hash" "$notified_at"
+           done |
+           sed '$s/,$//' > /path/to/private/etc-history-values.txt
+   )
+   ```
+
+4. cadence-xsの既存DBに接続し、次の `<抽出した値の一覧>` を手順3のファイルの内容に置き換えて、`INSERT` 文を一度だけ手動で実行します。同じハッシュは最新日時の1行にまとめます。投入に失敗した場合は同じSQLを再実行できます。
+
+   ```sql
+   INSERT INTO etc_notification_history (usage_hash, notified_at)
+   VALUES
+   <抽出した値の一覧>
+   ON DUPLICATE KEY UPDATE notified_at = GREATEST(notified_at, VALUES(notified_at));
+   ```
+
+   次のSQLで得たハッシュを、移行元で `git show refs/remotes/origin/main:before_hash.txt` を実行した結果と照合します。一致したハッシュから差分判定を継続します。抽出したファイルは公開領域や作業ツリーに置かず、照合後に削除します。
+
+   ```sql
+   SELECT usage_hash FROM etc_notification_history ORDER BY notified_at DESC LIMIT 1;
+   ```
+
+5. cadence-xsのディレクトリで `--check` を実行し、CSVの取得・解析、保存済みハッシュとの一致、Slack設定項目を確認します。
+
+   ```shell
    /opt/php-8.5.5/bin/php bin/etc-notification.php --check
    ```
 
-4. 確認が成功したら、holidays-webhook-serverの既存の時間トリガーから、日本時間の毎時11分にBearer Token付きの `POST /api/etc/notify` を呼び出すよう設定します。ETC専用Cronは登録しません。
-5. 最初に新着が届いた際に、通知先・表示名・アイコン・文面とDBの履歴追加を照合します。`--check` はSlackに送信せず、通知成功時のハッシュ履歴も更新しないため、Botのチャンネル参加や投稿権限はこの本番確認に含めます。切り替え完了後に旧リポジトリへ移行先を案内し、Ruby版を公開アーカイブにします。
+6. 確認が成功したら、holidays-webhook-serverの既存の時間トリガーから、日本時間の毎時11分にBearer Token付きの `POST /api/etc/notify` を呼び出すよう設定します。ETC専用Cronは登録しません。
+7. 最初に新着が届いた際に、通知先・表示名・アイコン・文面とDBの履歴追加を照合します。`--check` はSlackに送信せず、通知成功時のハッシュ履歴も更新しないため、Botのチャンネル参加や投稿権限はこの本番確認に含めます。切り替え完了後に旧リポジトリへ移行先を案内し、Ruby版を公開アーカイブにします。
 
 通常実行と確認モードは完了時に1件の実行ログを記録します。`etc_execution_log` にはUTCの開始日時、CSV取得・解析の成否、終了コード、安全な失敗理由、所要時間を記録します。90日を過ぎた実行ログは次の実行時に自動削除します。認証情報・セッション情報・明細は記録しません。移行元のハッシュ履歴と通知成功履歴は削除対象外です。
 
