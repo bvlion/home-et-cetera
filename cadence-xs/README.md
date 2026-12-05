@@ -154,7 +154,7 @@ docker compose run --rm --no-deps app php bin/check-slack.php
 ### 本番切り替え
 
 1. 既存のcadence-xsデプロイ手順で配備し、マイグレーションの適用を確認します。ETC設定を投入し、既存Botを従来の新着・エラー通知先へ招待します。
-2. 旧GitHub Actionsの取得経路と、稼働中の旧ETC用Cronがあれば停止します。進行中の取得が完了したことを確認し、最後のSlack通知と照合したうえで、旧リポジトリの全履歴を公開領域と作業ツリーの外に取得します。すでにclone済みの場合は、`origin/main` を最新にしてください。
+2. 旧GitHub Actionsの取得経路と、稼働中の旧ETC用Cronがあれば停止します。進行中の取得が完了したことを確認し、最後のSlack通知と照合したうえで、旧リポジトリの全履歴を公開領域と作業ツリーの外に取得します。すでに全履歴をclone済みの場合は、移行元のディレクトリで `git fetch origin` を実行し、`origin/main` を最新にしてください。
 
    ```shell
    git clone --no-checkout https://github.com/bvlion/etc-use-service-scraping.git /path/to/etc-use-service-scraping
@@ -349,6 +349,8 @@ make db-wipe CONFIRM=yes
 
 ## 本番デプロイ
 
+XServerでは既定のGit 1.8.3.1を使用します。 [本番実行環境](docs/production-environment.md#git)
+
 `cadence-xs-v*`形式のGitタグ(例: `cadence-xs-v1.0.0`)をpushすると、GitHub Actions(`.github/workflows/cadence-xs-deploy.yaml`)がそのタグの指すcommitから`cadence-xs/`だけをXServer本番環境へ自動デプロイします。他サービス用のタグ、従来の`v*`タグ、`main`へのpushやPull Requestではデプロイされません。初回の環境構築(「初回デプロイ」節)は引き続き手動で行いますが、以降の更新デプロイは`cadence-xs-v*`タグのpushだけで完了します。詳細は「自動デプロイ(`cadence-xs-v*`タグpush)」節を参照してください。
 
 ### 配置の考え方
@@ -369,7 +371,7 @@ make db-wipe CONFIRM=yes
     cd <checkout-directory>
     git clone --no-checkout https://github.com/bvlion/home-et-cetera.git .
     git fetch origin tag <release-tag>
-    git restore --source=<release-tag> --staged --worktree -- cadence-xs/
+    git checkout <release-tag> -- cadence-xs/
     git reset --mixed --quiet <release-tag>
     ```
 
@@ -461,7 +463,7 @@ make db-wipe CONFIRM=yes
 `cadence-xs-v*`形式のタグをpushすると、GitHub Actions(`.github/workflows/cadence-xs-deploy.yaml`)が次を自動実行します。
 
 1. 本番の`<checkout-directory>/cadence-xs`内にtracked変更がないことを確認します。ある場合は上書きせずデプロイを失敗させます。ルートファイルなど、サービス外の変更・削除は確認対象にしません。
-2. pushされたタグをfetchし、そのタグが最終的に指すcommit(軽量タグ・annotated tagのいずれでも同じ結果になります)がrunnerで確定したcommitと一致することを確認します。`git restore --staged --worktree`でそのcommitの`cadence-xs/`だけを反映し、対象タグで削除されたサービス内のtrackedファイルも削除します。その後、`git reset --mixed --quiet`でHEADとindexをデプロイ済みcommitへ合わせます。このresetは作業ツリーのファイルを書き換えません。他のパスは更新・復元・削除せず、実行時点の`origin/main`も使用しません。
+2. pushされたタグをfetchし、そのタグが最終的に指すcommit(軽量タグ・annotated tagのいずれでも同じ結果になります)がrunnerで確定したcommitと一致することを確認します。対象タグで削除された`cadence-xs/`内のtrackedファイルを`git rm`で削除し、そのcommitの`cadence-xs/`だけを`git checkout`で反映します。その後、`git reset --mixed --quiet`でHEADとindexをデプロイ済みcommitへ合わせます。このresetは作業ツリーのファイルを書き換えません。他のパスは更新・復元・削除せず、実行時点の`origin/main`も使用しません。
 3. `<checkout-directory>/cadence-xs`へ移動し、`DEPLOY_COMPOSER_PATH`のcadence-xs専用Composerと`/opt/php-8.5.5/bin/php`を使い、`composer.lock`に基づいて`--no-dev --optimize-autoloader --classmap-authoritative`で本番依存をインストールします。
 4. `/opt/php-8.5.5/bin/php bin/migrate.php`で未適用マイグレーションを適用します。
 5. `<app-directory>/public/.htaccess`を`public_html`側へ上書きコピーします。`index.php`のシンボリックリンクは初回作成時のものを再利用します。
@@ -526,7 +528,22 @@ SSH host key verificationは`DEPLOY_SSH_KNOWN_HOSTS`を使って必ず有効な�
 
 ### 失敗時にどこまで戻すか
 
-- **アプリコード**: `git log`や過去のデプロイ実行結果で直前の安定commitを確認します。`<checkout-directory>`で`cadence-xs/`内にtracked変更がないことを確認し、`git restore --source=<直前のcommit> --staged --worktree -- cadence-xs/`と`git reset --mixed --quiet <直前のcommit>`でサービスだけを戻します。その後、そのcommit時点の`composer.lock`に合わせて`composer install`を再実行し、`.htaccess`もコピーして未認証疎通確認を行います。旧ルート配置へ戻す場合は、前述のIssue #87の注意事項に従います。
+- **アプリコード**は、`git log`や過去のデプロイ実行結果で直前の安定commitを確認して戻します。`<checkout-directory>`で`cadence-xs/`内にtracked変更がないことを確認し、次のコマンドの`<直前のcommit>`を置き換えて実行します。
+
+    ```shell
+    (
+        set -euo pipefail
+        target_commit='<直前のcommit>'
+        git diff --no-renames --name-only --diff-filter=D -z HEAD "$target_commit" -- cadence-xs/ |
+            while IFS= read -r -d '' deleted_path; do
+                git --literal-pathspecs rm -- "$deleted_path"
+            done
+        git checkout "$target_commit" -- cadence-xs/
+        git reset --mixed --quiet "$target_commit"
+    )
+    ```
+
+    そのcommit時点の`composer.lock`に合わせて`composer install`を再実行し、`.htaccess`をコピーして未認証疎通確認を行います。旧ルート配置へ戻す場合は、前述のIssue #87の注意事項に従います。
 - **マイグレーション**: `bin/migrate.php`にロールバック機能はありません。マイグレーション適用後に問題が起きた場合は、データベースのバックアップからの復元、または追加のマイグレーションでの是正を検討し、適用済みのマイグレーションファイルは変更しません。
 - **公開ファイル**: `public_html`側は`index.php`のシンボリックリンクと`.htaccess`の通常ファイルの2つだけのため、問題が起きた場合は`index.php`のリンクを削除する、または`.htaccess`を退避すれば公開を止められます。
 

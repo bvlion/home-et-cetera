@@ -30,13 +30,33 @@ try {
         exit($result['success'] ? 0 : 1);
     }
 
-    $git = 'git --no-pager -C ' . escapeshellarg($argv[2]);
-    if (exec($git . ' rev-parse --is-shallow-repository 2>/dev/null') !== 'false') {
+    if (!@chdir($argv[2])) {
+        throw new UnexpectedValueException('移行元リポジトリのディレクトリを開けませんでした。');
+    }
+
+    $gitDirectory = exec('git rev-parse --git-dir 2>/dev/null', result_code: $status);
+    if ($status !== 0 || $gitDirectory === false || $gitDirectory === '') {
+        throw new UnexpectedValueException('移行元のGitリポジトリを読み取れませんでした。');
+    }
+
+    $commonDirectory = getenv('GIT_COMMON_DIR');
+    if ($commonDirectory === false) {
+        $commonDirectory = $gitDirectory;
+        if (is_file($gitDirectory . '/commondir')) {
+            $commonPath = @file_get_contents($gitDirectory . '/commondir');
+            if ($commonPath === false) {
+                throw new UnexpectedValueException('移行元のGitリポジトリを読み取れませんでした。');
+            }
+            $commonPath = rtrim($commonPath, "\r\n");
+            $commonDirectory = str_starts_with($commonPath, '/') ? $commonPath : $gitDirectory . '/' . $commonPath;
+        }
+    }
+    if (is_file($commonDirectory . '/shallow')) {
         throw new UnexpectedValueException('移行元の完全なGit履歴が必要です。');
     }
 
     exec(
-        $git . " log --first-parent --reverse --format='%H %ct'"
+        "git --no-pager log --first-parent --reverse --format='%H %ct'"
             . ' refs/remotes/origin/main -- before_hash.txt 2>/dev/null',
         $commits,
         $status,
@@ -53,7 +73,11 @@ try {
     foreach ($commits as $index => $commit) {
         [$revision, $committedAt] = explode(' ', $commit);
         $contents = [];
-        exec($git . ' show ' . escapeshellarg($revision . ':before_hash.txt') . ' 2>/dev/null', $contents, $status);
+        exec(
+            'git --no-pager show ' . escapeshellarg($revision . ':before_hash.txt') . ' 2>/dev/null',
+            $contents,
+            $status,
+        );
         $hash = trim(implode("\n", $contents));
         if ($status === 0 && $index === 0 && $hash === '') {
             continue;

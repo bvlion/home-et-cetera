@@ -32,8 +32,12 @@ if [ "$RESOLVED_COMMIT" != "$EXPECTED_COMMIT" ]; then
     exit 1
 fi
 
-# Update only the service, including removal of files deleted in the target.
-git restore --source="$RESOLVED_COMMIT" --staged --worktree -- cadence-xs/
+# Path checkout leaves removed files behind, so remove deleted tracked paths first.
+git diff --no-renames --name-only --diff-filter=D -z HEAD "$RESOLVED_COMMIT" -- cadence-xs/ |
+    while IFS= read -r -d '' deleted_path; do
+        git --literal-pathspecs rm -- "$deleted_path"
+    done
+git checkout "$RESOLVED_COMMIT" -- cadence-xs/
 # Record the deployed commit and align the index without writing other paths.
 git reset --mixed --quiet "$RESOLVED_COMMIT"
 

@@ -38,6 +38,11 @@ HTMLメール内の画像をPDFへ描画するため、PHPの`gd`拡張も必要
 - Composerは `/opt/php-8.5.5/bin/php` を明示して実行する。
 - 本番への依存関係導入には、リポジトリで管理するロックファイルを使用する。
 
+## Git
+
+- XServerの既定のGitは `/usr/bin/git` で、確認済みのバージョンは1.8.3.1である。 [Issue #153](https://github.com/bvlion/home-et-cetera/issues/153)
+- デプロイとETC履歴取込には、既定のGitを使用する。
+
 ## 配置構成
 
 - ドメインのドキュメントルートは、当該ドメインの `public_html` ディレクトリである。
