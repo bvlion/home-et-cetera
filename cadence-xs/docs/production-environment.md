@@ -1,74 +1,21 @@
 # 本番実行環境
 
-## 調査日
+| 項目 | 設定 |
+| --- | --- |
+| HTTP | XServerのPHP 8.5系（CGI/FastCGI） |
+| CLI | `/usr/bin/php8.5` |
+| データベース | MySQL 5.7系 |
+| 依存関係 | 専用Composer 2を`/usr/bin/php8.5`で実行 |
+| 配備 | GitHub ActionsからSSH経由で`rsync`を実行 |
 
-2026-07-31
+PHPの要求は`composer.json`の`^8.5`です。必要な拡張はcurl、DOM、GD、IMAP、mbstring、PDO、pdo_mysqlです。HTTPとCLIで有効にします。CLIでロック済みの本番依存が要求するPHPと拡張を確認するには、アプリのディレクトリで次を実行します。 [XServerのコマンドパス](https://www.xserver.ne.jp/manual/man_program_soft.php) · [Composerの実行環境確認](https://getcomposer.org/doc/03-cli.md#check-platform-reqs)
 
-## PHP
+```shell
+/usr/bin/php8.5 '<専用Composerの絶対パス>' check-platform-reqs --lock --no-dev
+```
 
-- HTTP実行環境にはPHP 8.5.5を採用する。
-- HTTPの実行方式はCGI/FastCGIである。
-- CLIでは `/opt/php-8.5.5/bin/php` を明示して実行する。
-- CLIの既定PHPは古い版を参照しているため、デプロイ処理では使用しない。
+## 配置と公開
 
-## PHP拡張
-
-次の拡張は、HTTP実行環境とPHP 8.5.5のCLI実行環境の両方で利用できる。
-
-| 拡張 | HTTP | CLI |
-| --- | --- | --- |
-| `imap` | 利用可 | 利用可 |
-| `pdo_mysql` | 利用可 | 利用可 |
-| `mbstring` | 利用可 | 利用可 |
-| `openssl` | 利用可 | 利用可 |
-| `json` | 利用可 | 利用可 |
-| `curl` | 利用可 | 利用可 |
-
-HTMLメール内の画像をPDFへ描画するため、PHPの`gd`拡張も必要である。この文書に記録済みの本番確認では`gd`の利用可否を確認していないため、Issue #70のデプロイ前にHTTP実行環境とPHP 8.5.5のCLI実行環境の両方で確認する。
-
-## MySQL
-
-- 本番データベースにはMySQL 5.7系を使用する。
-
-## Composer
-
-- Composer 2系を利用できる。
-- 既存の共有ComposerはPHP 8.5.5で非推奨警告が出るため、cadence-xsでは使用および更新をしない。
-- cadence-xs専用の非公開ツールディレクトリへ、導入時点のComposer 2系安定版を検証済みチェックサムで配置する。
-- Composerは `/opt/php-8.5.5/bin/php` を明示して実行する。
-- 本番への依存関係導入には、リポジトリで管理するロックファイルを使用する。
-
-## Git
-
-- XServerの既定のGitは `/usr/bin/git` で、確認済みのバージョンは1.8.3.1である。 [Issue #153](https://github.com/bvlion/home-et-cetera/issues/153)
-- 旧ETC履歴の手動抽出でXServerのGitを使用する。デプロイのソース取得はGitHub Actions上で行う。
-
-## 配置構成
-
-- ドメインのドキュメントルートは、当該ドメインの `public_html` ディレクトリである。
-- アプリ本体、依存関係、設定は、アカウントホーム配下かつドキュメントルート外のcadence-xs専用ディレクトリへ配置する。
-- `DEPLOY_PATH`は、以前のリポジトリcheckoutの場所を配備先の親ディレクトリとして引き継ぐ。その配下の`cadence-xs/`に、GitHub ActionsからSSH経由の`rsync`でファイルを配備する。既存`.env`と公開用リンクを引き継ぐ。 [READMEの切り替え手順](../README.md#既存環境からの切り替え)
-- ドキュメントルートには、HTTPで公開するフロントコントローラーと静的ファイルのみを配置する。
-- HTTP実行環境に `open_basedir` 制限はなく、ドキュメントルート外のアプリ本体を読み込める。
-- ドキュメントルート内から、ドキュメントルート外のPHPファイルへのシンボリックリンク経由でアクセスした場合も、PHPの `__DIR__` は実体側のディレクトリで解決されることを確認済み(確認日: 2026-08-04)。フロントコントローラーのコード変更なしで、アプリ本体のドキュメントルート外配置とドキュメントルート内への公開を両立できる。
-- 実際のアカウント名、ドメイン、絶対パス、認証情報はリポジトリへ記録しない。
-
-## Apache
-
-- `.htaccess`を利用できる。
-- Rewriteを利用できる。
-- `Authorization`ヘッダーは、追加設定なしではPHPへ到達しない。
-- `.htaccess`でRewriteによる転送を設定すると、`Authorization`ヘッダーがPHPへ到達する。
-
-## SSHと権限
-
-- SSH接続を利用できる。
-- アカウントホーム配下へアプリ本体を配置できる。
-- ドキュメントルートへ公開ファイルを配置できる。
-- ファイル配備後、既存のPHP CLIと専用Composerを実行パスで指定し、マイグレーションを適用する。
-
-## 運用上の制約
-
-- `/health`エンドポイントは作成しない。
-- メール処理はHTTP経由で実行する。
-- 秘密情報をIssue、リポジトリ、デプロイログへ出力しない。
+- `DEPLOY_PATH`で指定する公開領域外の親ディレクトリに`cadence-xs/`を配備します。アプリ、`.env`、依存関係はその配下に置きます。
+- `public_html/index.php`はアプリの`public/index.php`を指すシンボリックリンクです。`public_html/.htaccess`は配備時にコピーする通常ファイルです。ApacheのRewriteで認証ヘッダーをPHPへ転送します。
+- ソースの取得はGitHub Actionsで行います。XServerでは既存の専用Composerと`bin/migrate.php`を実行します。 [本番デプロイ手順](../README.md#本番デプロイ)

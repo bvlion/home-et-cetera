@@ -27,9 +27,7 @@ jobs:
               - 'cadence-xs/**'
               - '.github/workflows/cadence-xs-ci.yaml'
 
-      # ローカルの検証用Compose(compose.check.yaml)と同じ安全な入口を使用する。
-      # make check は検証専用のCompose project(cadence-xs-check)だけを使い、
-      # 成功・失敗にかかわらず自分自身でそのprojectをcleanupする。
+      # ローカルと同じ検証専用のCompose環境で実行する。
       - name: make check
         if: steps.filter.outputs.should-verify-cadence-xs == 'true'
         working-directory: cadence-xs

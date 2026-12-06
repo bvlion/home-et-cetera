@@ -14,9 +14,7 @@ on:
 permissions:
   contents: read
 
-# 同一本番環境(XServer)への同時デプロイを防ぐため、タグ名に関わらず固定の
-# concurrency groupを共有する。cancel-in-progress: falseとqueue: maxにより、
-# 実行中のデプロイを打ち切らず、後続のdeploy runをキューして1つずつ順次実行する。
+# 本番への配備を直列化する。
 concurrency:
   group: production-deploy
   cancel-in-progress: false
@@ -110,7 +108,7 @@ jobs:
             exit 1
           fi
           command -v rsync >/dev/null
-          test -x /opt/php-8.5.5/bin/php
+          test -x /usr/bin/php8.5
           test -f "$DEPLOY_COMPOSER_PATH"
           test -r "$DEPLOY_COMPOSER_PATH"
           test -d "$DEPLOY_PUBLIC_PATH"
@@ -135,7 +133,7 @@ jobs:
             printf 'DEPLOY_PUBLIC_PATH=%q\n' "$DEPLOY_PUBLIC_PATH"
             cat <<'REMOTE'
           set -euo pipefail
-          PHP_BIN=/opt/php-8.5.5/bin/php
+          PHP_BIN=/usr/bin/php8.5
           cd "$app_directory"
           "$PHP_BIN" "$DEPLOY_COMPOSER_PATH" install --no-dev --optimize-autoloader --classmap-authoritative
           "$PHP_BIN" bin/migrate.php
