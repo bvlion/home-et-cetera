@@ -25,129 +25,43 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 切り戻しでも、配備スクリプトはworkflowと同じコミットから取得する。
+      - name: Checkout deployment scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
       - name: Select release
         id: release
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
           PUSHED_COMMIT: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$RELEASE_TAG" != cadence-xs-v?* ]] ||
-              ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
-            echo 'Specify a valid cadence-xs-v* release tag.' >&2
-            exit 1
-          fi
-
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            printf 'ref=%s\n' "$PUSHED_COMMIT" >> "$GITHUB_OUTPUT"
-          else
-            printf 'ref=refs/tags/%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          fi
+        run: workflow/.github/scripts/cadence-xs-select-release.sh
 
       - name: Checkout release
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.release.outputs.ref }}
+          path: release
           persist-credentials: false
 
-      - name: Set up SSH
+      - name: Deploy to production
         env:
           DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
           DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
           DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
           DEPLOY_SSH_PORT: ${{ secrets.DEPLOY_SSH_PORT }}
           DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir -p "$HOME/.ssh"
-          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$HOME/.ssh/deploy_key"
-          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          chmod 600 "$HOME/.ssh/deploy_key" "$HOME/.ssh/known_hosts"
-
-          cat > "$HOME/.ssh/cadence-xs-deploy.conf" <<EOF
-          Host cadence-xs-deploy
-              HostName $DEPLOY_SSH_HOST
-              Port $DEPLOY_SSH_PORT
-              User $DEPLOY_SSH_USER
-              IdentityFile "$HOME/.ssh/deploy_key"
-              UserKnownHostsFile "$HOME/.ssh/known_hosts"
-              StrictHostKeyChecking yes
-              BatchMode yes
-          EOF
-
-      - name: Deploy to production
-        env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           DEPLOY_COMPOSER_PATH: ${{ secrets.DEPLOY_COMPOSER_PATH }}
           DEPLOY_PUBLIC_PATH: ${{ secrets.DEPLOY_PUBLIC_PATH }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          if [[ "$DEPLOY_PATH" != /* || -z "${DEPLOY_PATH//\//}" ]]; then
-            echo 'DEPLOY_PATH must be an absolute directory path below the server root.' >&2
-            exit 1
-          fi
-          app_directory="${DEPLOY_PATH%/}/cadence-xs"
-          ssh_config="$HOME/.ssh/cadence-xs-deploy.conf"
-
-          test -f cadence-xs/composer.lock
-          test -f cadence-xs/bin/migrate.php
-          test -f cadence-xs/public/index.php
-          test -f cadence-xs/public/.htaccess
-          deployed_commit="$(git rev-parse HEAD)"
-
-          {
-            printf 'app_directory=%q\n' "$app_directory"
-            printf 'DEPLOY_COMPOSER_PATH=%q\n' "$DEPLOY_COMPOSER_PATH"
-            printf 'DEPLOY_PUBLIC_PATH=%q\n' "$DEPLOY_PUBLIC_PATH"
-            cat <<'REMOTE'
-          set -euo pipefail
-          if [[ ! -d "$app_directory" || -L "$app_directory" ]]; then
-            echo 'The cadence-xs destination must be an existing directory.' >&2
-            exit 1
-          fi
-          command -v rsync >/dev/null
-          test -x /usr/bin/php8.5
-          test -f "$DEPLOY_COMPOSER_PATH"
-          test -r "$DEPLOY_COMPOSER_PATH"
-          test -d "$DEPLOY_PUBLIC_PATH"
-          if [[ -L "$DEPLOY_PUBLIC_PATH/.htaccess" ||
-              ( -e "$DEPLOY_PUBLIC_PATH/.htaccess" && ! -f "$DEPLOY_PUBLIC_PATH/.htaccess" ) ]]; then
-            echo 'The public .htaccess must be a regular file.' >&2
-            exit 1
-          fi
-          REMOTE
-          } | ssh -F "$ssh_config" cadence-xs-deploy bash -s
-
-          # Exclusions also protect these server-managed paths from receiver-side deletion.
-          rsync --archive --no-owner --no-group --no-perms --checksum --delay-updates --delete-delay -s \
-            --include='/.env.example' --exclude='/.env' --exclude='/.env.*' \
-            --exclude='/.git' --exclude='/vendor' --exclude='/composer.phar' \
-            --exclude='/database/dumps' --exclude='/.phpunit.cache' --exclude='/.phpunit.result.cache' \
-            -e "ssh -F '$ssh_config'" -- cadence-xs/ "cadence-xs-deploy:$app_directory/"
-
-          {
-            printf 'app_directory=%q\n' "$app_directory"
-            printf 'DEPLOY_COMPOSER_PATH=%q\n' "$DEPLOY_COMPOSER_PATH"
-            printf 'DEPLOY_PUBLIC_PATH=%q\n' "$DEPLOY_PUBLIC_PATH"
-            cat <<'REMOTE'
-          set -euo pipefail
-          PHP_BIN=/usr/bin/php8.5
-          cd "$app_directory"
-          "$PHP_BIN" "$DEPLOY_COMPOSER_PATH" install --no-dev --optimize-autoloader --classmap-authoritative
-          "$PHP_BIN" bin/migrate.php
-          cp public/.htaccess "$DEPLOY_PUBLIC_PATH/.htaccess"
-          REMOTE
-          } | ssh -F "$ssh_config" cadence-xs-deploy bash -s
-
-          printf 'Deployed tag=%s commit=%s\n' "$RELEASE_TAG" "$deployed_commit"
+        working-directory: release
+        run: ../workflow/.github/scripts/cadence-xs-deploy.sh
 
       - name: Unauthenticated connectivity check
         env:
           DEPLOY_BASE_URL: ${{ secrets.DEPLOY_BASE_URL }}
-        run: cadence-xs/bin/check-deploy-connectivity.sh
-
-      - name: Remove SSH key
-        if: always()
-        run: rm -f "$HOME/.ssh/deploy_key" "$HOME/.ssh/cadence-xs-deploy.conf"
+        run: release/cadence-xs/bin/check-deploy-connectivity.sh
