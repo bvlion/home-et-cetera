@@ -33,17 +33,8 @@ check:
 check-clean:
 	$(CHECK_COMPOSE) down --volumes --remove-orphans
 
-# 開発用DBのvolumeを削除する（既存データを完全に削除する）破壊的な操作。
-# 誤実行防止のため CONFIRM=yes を必須にする。
-#
-# 開発用Composeプロジェクトに対する `down --volumes` は使わない（appコンテナ
-# を含む全サービスに影響しうるため）。代わりに、Composeが自動付与する
-# `com.docker.compose.project` / `com.docker.compose.volume` ラベルで
-# 開発用DB volumeを1件だけ特定し、そのvolumeだけを明示的に削除する。
-# 該当が0件または複数件の場合は、削除を行わずエラーで停止する。
-# appコンテナや検証用Composeプロジェクトには一切触れない。
-# 削除後にDBを再作成する場合は、README.md「データベースとマイグレーション」節の
-# 手順を実行すること（本ターゲットはDBの再作成・再マイグレーションを行わない）。
+# CONFIRM=yes のとき、ラベルで一意に特定した開発用 database volume だけを削除する。
+# DBの再作成とマイグレーションはREADMEの手順で行う。
 db-wipe:
 	@if [ "$(CONFIRM)" != "yes" ]; then \
 		echo "この操作は開発用データベース(project=$(DEV_PROJECT))のデータを完全に削除します。" >&2; \

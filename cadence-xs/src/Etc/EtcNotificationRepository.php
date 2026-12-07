@@ -22,16 +22,16 @@ final class EtcNotificationRepository
         return $hash === false ? null : $hash;
     }
 
-    public function recordHash(string $hash, ?string $notifiedAt = null): void
+    public function recordHash(string $hash): void
     {
         $statement = $this->connection->prepare(
             <<<'SQL'
                 INSERT INTO etc_notification_history (usage_hash, notified_at)
-                VALUES (:usage_hash, COALESCE(:notified_at, UTC_TIMESTAMP(6)))
+                VALUES (:usage_hash, UTC_TIMESTAMP(6))
                 ON DUPLICATE KEY UPDATE notified_at = GREATEST(notified_at, VALUES(notified_at))
                 SQL,
         );
-        $statement->execute(['usage_hash' => $hash, 'notified_at' => $notifiedAt]);
+        $statement->execute(['usage_hash' => $hash]);
     }
 
     public function recordExecution(

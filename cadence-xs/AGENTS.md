@@ -5,18 +5,12 @@
 ## 役割・実行環境・作業の入口
 
 - 現在の役割はメール処理・記念日通知・ETC利用明細通知の認証付きHTTP APIです。機能・開発・検証・デプロイの詳細は[README](README.md)を参照してください。
-- 本番はXServerのPHP 8.5.5（CGI/FastCGI）とMySQL 5.7系を使用し、Docker化しません。CLIでは`/opt/php-8.5.5/bin/php`と既存の専用Composerを明示します。
+- 本番はXServerのPHP 8.5系（CGI/FastCGI）とMySQL 5.7系を使用し、Docker化しません。CLIでは`/usr/bin/php8.5`と既存の専用Composerを明示します。
 - 開発・検証のコマンドは`cadence-xs/`で実行します。ローカル開発はDocker Compose、通常の検証は`make check`（ルートからは`make -C cadence-xs check`）を使用します。開発用project名は`cadence-xs`です。
 - GitHub Actionsの検証処理は`.github/workflows/cadence-xs-ci.yaml`（`cadence-xs CI`）に配置します。Pull Requestとmainへのpushで必須チェック`cadence-xs-test`を起動し、`cadence-xs/`またはCI定義の変更がある場合だけ`make check`を実行します。無関係な変更では重い検証をスキップし、変更判定が成功すればジョブを成功させます。変更判定や検証の失敗はジョブの失敗とします。
-- デプロイは`cadence-xs-v*`タグpushによるGitHub Actions・SSH方式です。`DEPLOY_PATH`は既存Gitリポジトリのルートを維持し、対象タグから配下の`cadence-xs/`だけを更新します。他のパスのファイルは更新・復元・削除しません。変更確認は`cadence-xs/`内のtrackedファイルに限定し、デプロイ済みcommitをHEADとindexへ記録します。不要なルートファイル・旧配置の残存物の初回削除と、旧環境からの切り替えはREADMEの利用者側手順に従います。
-- PHPの名前空間は`Bvlion\CadenceXs`を使用し、過去のマイグレーションは維持します。配置変更を理由に機能やデータを変更しません。
-- 秘密情報・本番値は共通ルールに従い非公開で管理し、`.env`はサービスディレクトリに配置します。旧開発volumeや本番環境の切り替えを無断で実行しません。
-
-## 旧環境からの移行範囲
-
-- 現在維持する移行済み機能は、旧BvlionBatch4のメール処理と記念日通知です。旧HomeServerの残業通知は既存実装で廃止済みであり、この配置変更で復元しません。
-- 旧BvlionBatch4の `/horoscope` と `/speak-time` は移行対象外です。
-- Issueで明示されていない機能を移行対象へ追加しません。
+- デプロイは`cadence-xs-v*`のタグpushを起点に、GitHub Actionsが取得した`cadence-xs/`をSSH経由の`rsync`でXServerへ転送します。`DEPLOY_PATH`は従来と同じ親ディレクトリを使用し、配下の`cadence-xs/`を更新します。非公開設定と運用データを同期対象から除外します。配備履歴はActionsで確認し、切り戻しは同じworkflowから既存タグを指定します。
+- PHPの名前空間は`Bvlion\CadenceXs`を使用し、適用済みのSQLマイグレーションと適用履歴を維持します。
+- 秘密情報・本番値は共通ルールに従い非公開で管理し、`.env`はサービスディレクトリに配置します。本番作業には利用者の明示的な許可が必要です。
 
 ## 技術方針
 

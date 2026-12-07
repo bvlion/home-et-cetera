@@ -1,6 +1,6 @@
 {
     "name": "bvlion/cadence-xs",
-    "description": "HTTP APIs migrated from the previous batch environments",
+    "description": "Authenticated HTTP APIs for mail and scheduled notifications",
     "type": "project",
     "require": {
         "ext-curl": "*",
@@ -25,11 +25,6 @@
     "autoload": {
         "psr-4": {
             "Bvlion\\CadenceXs\\": "src/"
-        }
-    },
-    "config": {
-        "platform": {
-            "php": "8.5.5"
         }
     },
     "scripts": {
