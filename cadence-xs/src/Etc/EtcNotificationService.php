@@ -106,46 +106,43 @@ final class EtcNotificationService
             };
         }
 
-        // 処理のエラー通知結果をログに含め、ログ保存自体の失敗も通知する。
-        foreach (['processing', 'log_write'] as $failureSource) {
-            $reasonToNotify = $failureReason;
-            if ($failureSource === 'log_write') {
-                if ($repository === null) {
-                    break;
-                }
-                try {
-                    $repository->recordExecution(
-                        $startedAt,
-                        $shouldCheck,
-                        $hasAcquiredCsv,
-                        $failureReason,
-                        $notificationError,
-                        intdiv(hrtime(true) - $startedNanoseconds, 1_000_000),
-                    );
-                    break;
-                } catch (Throwable) {
-                    $reasonToNotify = '実行ログを完了できませんでした。';
-                    $failureReason ??= $reasonToNotify;
+        // 処理のエラー通知結果を保存し、ログ保存に失敗した場合はその理由も通知する。
+        $reasonToNotify = $failureReason;
+        foreach ([true, false] as $shouldSaveLog) {
+            if (!$shouldCheck && $reasonToNotify !== null) {
+                if ($isErrorNotificationConfigured) {
+                    try {
+                        $this->slackClient->postCustomMessage(
+                            $this->settings['ETC_SLACK_ERROR_CHANNEL_ID'],
+                            strtr($this->settings['ETC_SLACK_ERROR_TEMPLATE'], ['{reason}' => $reasonToNotify]),
+                            $this->settings['ETC_SLACK_USERNAME'],
+                            $this->settings['ETC_SLACK_ERROR_ICON_URL'],
+                        );
+                    } catch (Throwable) {
+                        $notificationError = 'Slackエラー通知の成功を確認できませんでした。';
+                    }
+                } else {
+                    $notificationError = 'Slackエラー通知の設定を確認できませんでした。';
                 }
             }
 
-            if ($shouldCheck || $reasonToNotify === null) {
-                continue;
-            }
-            if (!$isErrorNotificationConfigured) {
-                $notificationError = 'Slackエラー通知の設定を確認できませんでした。';
-                continue;
+            if (!$shouldSaveLog || $repository === null) {
+                break;
             }
 
             try {
-                $this->slackClient->postCustomMessage(
-                    $this->settings['ETC_SLACK_ERROR_CHANNEL_ID'],
-                    strtr($this->settings['ETC_SLACK_ERROR_TEMPLATE'], ['{reason}' => $reasonToNotify]),
-                    $this->settings['ETC_SLACK_USERNAME'],
-                    $this->settings['ETC_SLACK_ERROR_ICON_URL'],
+                $repository->recordExecution(
+                    $startedAt,
+                    $shouldCheck,
+                    $hasAcquiredCsv,
+                    $failureReason,
+                    $notificationError,
+                    intdiv(hrtime(true) - $startedNanoseconds, 1_000_000),
                 );
+                break;
             } catch (Throwable) {
-                $notificationError = 'Slackエラー通知の成功を確認できませんでした。';
+                $reasonToNotify = '実行ログを完了できませんでした。';
+                $failureReason ??= $reasonToNotify;
             }
         }
 
