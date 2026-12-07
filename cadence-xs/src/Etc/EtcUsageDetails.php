@@ -15,8 +15,7 @@ final class EtcUsageDetails
             throw new UnexpectedValueException('利用明細CSVをShift_JISとして読み取れませんでした。');
         }
 
-        // Ruby converts Shift_JIS 0x815C to U+2014, while mbstring converts it to U+2015.
-        $csv = str_replace("\u{2015}", "\u{2014}", mb_convert_encoding($csv, 'UTF-8', 'SJIS'));
+        $csv = mb_convert_encoding($csv, 'UTF-8', 'SJIS');
         $rows = [];
         $row = [];
         // PHPの標準CSV関数は、Rubyが区別する値なしと引用符付き空文字を同じ値にする。
@@ -60,12 +59,16 @@ final class EtcUsageDetails
         $newDetails = [];
         $latestHash = null;
         $hasStateMatch = false;
+        // Ruby converts Shift_JIS 0x815C in interchange names to U+2014; mbstring uses U+2015.
+        $interchangeCharacterMap = ["\u{2015}" => "\u{2014}"];
         foreach (array_reverse($rows) as $row) {
             $entry = $row[0] !== null && $row[1] !== null ? $row[0] . ' ' . $row[1] : '';
             $exit = $row[2] . ' ' . $row[3];
             $amount = $row[8] === null ? '' : preg_replace('/(\d)(?=(\d{3})+(?!\d))/', '$1,', $row[8]) . ' 円';
-            $detail = '入: ' . $entry . ($row[4] === null ? '' : ' = ' . $row[4]) . "\n"
-                . '出: ' . $exit . ($row[5] === null ? '' : ' = ' . $row[5]) . "\n"
+            $entryInterchange = $row[4] === null ? '' : ' = ' . strtr($row[4], $interchangeCharacterMap);
+            $exitInterchange = $row[5] === null ? '' : ' = ' . strtr($row[5], $interchangeCharacterMap);
+            $detail = '入: ' . $entry . $entryInterchange . "\n"
+                . '出: ' . $exit . $exitInterchange . "\n"
                 . '暫定金額: ' . $amount . "\n";
             $hash = hash('sha256', $detail);
             if ($hash === $beforeHash) {
