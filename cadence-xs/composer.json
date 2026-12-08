@@ -75,6 +75,7 @@
             "@php -l tests/DatingNotificationServiceTest.php",
             "@php -l tests/EtcNotificationRouteTest.php",
             "@php -l tests/EtcNotificationServiceTest.php",
+            "@php -l tests/EtcUsageDetailsTest.php",
             "@php -l tests/HtmlToPdfConverterTest.php",
             "@php -l tests/ImapConnectivityCheckCommandTest.php",
             "@php -l tests/ImapMailboxTest.php",

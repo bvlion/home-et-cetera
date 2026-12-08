@@ -95,8 +95,6 @@ PDFには同梱のIPAexゴシックを使用し、本文内のCID画像を埋め
 | `ETC_SLACK_SUCCESS_TEMPLATE` | 新着通知の書式。`{details}`を1回含める |
 | `ETC_SLACK_ERROR_TEMPLATE` | エラー通知の書式。`{reason}`を1回含める |
 
-`.env`の二重引用符内では`\n`で改行を指定できます。
-
 ## ローカル開発
 
 Docker Composeを使用します。開発用プロジェクト名は`cadence-xs`です。初回は設定ファイルを用意し、依存関係とDBを準備して起動します。
