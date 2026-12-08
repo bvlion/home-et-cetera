@@ -31,24 +31,44 @@ final class EtcNotificationServiceTest extends TestCase
         'ETC_SLACK_SUCCESS_TEMPLATE' => "明細のサンプル\n\n{details}",
         'ETC_SLACK_ERROR_TEMPLATE' => "エラーのサンプル\n\n{reason}",
     ];
+    private const DATABASE_PASSWORD = 'example_database_password';
+    private const SLACK_SUCCESS = '{"ok":true,"ts":"1234567890.123456"}';
+    private const SLACK_REJECTION = '{"ok":false,"error":"private Slack error"}';
+    private const SLACK_FAILURE = 'Slack通知の成功を確認できませんでした。';
+    private const LOG_SAVE_FAILURE = '実行ログを完了できませんでした。';
 
     private PDO $connection;
-    private ConnectionFactory $connectionFactory;
     private int $lastExistingExecutionId;
+    private MockHandler $etcHandler;
+    private MockHandler $slackHandler;
+    private array $etcRequests = [];
+    private array $slackRequests = [];
+    private array $details;
+    private string $newDetails;
 
     protected function setUp(): void
     {
-        $this->connectionFactory = new ConnectionFactory(
-            $_ENV['TEST_DB_HOST'] ?? $_SERVER['TEST_DB_HOST'] ?? 'database',
-            '3306',
-            'example_database',
-            'example_database_user',
-            'example_database_password',
-        );
-        $this->connection = $this->connectionFactory->create();
+        $this->connection = self::connectionFactory(self::DATABASE_PASSWORD)->create();
         self::assertSame(0, $this->connection->query('SELECT COUNT(*) FROM etc_notification_history')->fetchColumn());
         $this->lastExistingExecutionId = (int) $this->connection
             ->query('SELECT MAX(id) FROM etc_execution_log')->fetchColumn();
+        $this->connection->exec(
+            'INSERT INTO etc_execution_log (started_at, is_check, is_csv_acquired, exit_code, elapsed_milliseconds) '
+            . 'VALUES (UTC_TIMESTAMP(6) - INTERVAL 91 DAY, 0, 1, 0, 10), '
+            . '(UTC_TIMESTAMP(6) - INTERVAL 89 DAY, 0, 1, 0, 10)',
+        );
+
+        $fixture = json_decode(
+            file_get_contents(__DIR__ . '/fixtures/etc-usage-details.json'),
+            true,
+            flags: JSON_THROW_ON_ERROR,
+        );
+        $this->details = $fixture['details'];
+        $this->newDetails = $this->details['latest']['text'] . "\n\n" . $this->details['middle']['text'];
+        $this->etcHandler = new MockHandler();
+        $this->serveEtcCsv($fixture['csv']);
+        $this->slackHandler = new MockHandler();
+        $this->replyToSlackWith();
     }
 
     protected function tearDown(): void
@@ -62,250 +82,314 @@ final class EtcNotificationServiceTest extends TestCase
         $statement->execute(['id' => $this->lastExistingExecutionId]);
     }
 
-    public static function outcomes(): iterable
+    public function testPostsNewDetailsAndSavesTheLatestHash(): void
     {
-        $fixture = json_decode(
-            file_get_contents(__DIR__ . '/fixtures/etc-usage-details.json'),
-            true,
-            flags: JSON_THROW_ON_ERROR,
-        );
-        $oldest = $fixture['details']['oldest'];
-        $middle = $fixture['details']['middle'];
-        $latest = $fixture['details']['latest'];
-        $unmatchedHash = str_repeat('0', 64);
+        $this->seedHistory();
+        $result = $this->createService()->run();
 
-        $successDestination = ['channel' => 'C0000000001', 'icon_url' => 'https://example.test/notification.png'];
-        $errorDestination = ['channel' => 'C0000000002', 'icon_url' => 'https://example.test/error.png'];
-        $newDetailsText = "明細のサンプル\n\n" . $latest['text'] . "\n\n" . $middle['text'];
-        $newDetails = $successDestination + ['text' => $newDetailsText];
-        $allDetails = $successDestination + ['text' => $newDetailsText . "\n\n" . $oldest['text']];
-        $errorPrefix = "エラーのサンプル\n\n";
-
-        $slackRejection = '{"ok":false,"error":"private Slack error"}';
-        $slackFailure = 'Slack通知の成功を確認できませんでした。';
-        $hashSaveFailure = 'Slack通知後に利用明細ハッシュを保存できませんでした。';
-        $logSaveFailure = '実行ログを完了できませんでした。';
-        $connectionFailure = 'データベースに接続できませんでした。';
-        $emptyHistoryFailure = 'history_read 移行元の利用明細ハッシュが登録されていません。';
-        $invalidCsvFailure = 'csv_parse 利用明細CSVの見出しが確認済みの形式と一致しません。';
-        $historyReadFailure = '利用明細ハッシュを読み込めませんでした。';
-        $expiryDeletionFailure = '期限切れの実行ログを削除できませんでした。';
-
-        $slackFailurePost = $errorDestination + ['text' => $errorPrefix . $slackFailure];
-        $hashSaveFailurePost = $errorDestination + ['text' => $errorPrefix . $hashSaveFailure];
-        $logSaveFailurePost = $errorDestination + ['text' => $errorPrefix . $logSaveFailure];
-
-        $denyHashSave = [
-            'setup' => "CREATE TRIGGER example_etc_fail_hash_save BEFORE INSERT ON etc_notification_history "
-                . "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'private hash write failure'",
-            'cleanup' => 'DROP TRIGGER example_etc_fail_hash_save',
-        ];
-        $denyLogSave = [
-            'setup' => "CREATE TRIGGER example_etc_fail_log_save BEFORE INSERT ON etc_execution_log "
-                . "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'private log write failure'",
-            'cleanup' => 'DROP TRIGGER example_etc_fail_log_save',
-        ];
-        $disconnected = ['databasePassword' => 'incorrect-example-password'];
-        $connectionFailureResult = [
-            'failureReason' => $connectionFailure,
-            'shouldRequestCsv' => false,
-            'hasAcquiredCsv' => false,
-            'retainedLogCount' => 2,
-            'hasWrittenExecution' => false,
-        ];
-
-        $defaultConditions = [
-            'shouldCheck' => false,
-            'originalHash' => $oldest['hash'],
-            'olderHash' => str_repeat('a', 64),
-            'csv' => $fixture['csv'],
-            'settings' => [],
-            'slackReplies' => [],
-            'databasePassword' => null,
-            'databaseFailure' => null,
-        ];
-        $defaultExpected = [
-            'failureReason' => null,
-            'notificationError' => null,
-            'latestHash' => $oldest['hash'],
-            'historyCount' => 2,
-            'shouldRequestCsv' => true,
-            'hasAcquiredCsv' => true,
-            'notifications' => [],
-            'retainedLogCount' => 1,
-            'hasWrittenExecution' => true,
-        ];
-        $cases = [
-            'new details' => [
-                [],
-                ['latestHash' => $latest['hash'], 'historyCount' => 3, 'notifications' => [$newDetails]],
-            ],
-            'previous hash returns' => [
-                ['olderHash' => $latest['hash']],
-                ['latestHash' => $latest['hash'], 'notifications' => [$newDetails]],
-            ],
-            'no new details' => [
-                ['originalHash' => $latest['hash']],
-                ['latestHash' => $latest['hash']],
-            ],
-            'hash missing from CSV' => [
-                ['originalHash' => $unmatchedHash],
-                ['latestHash' => $latest['hash'], 'historyCount' => 3, 'notifications' => [$allDetails]],
-            ],
-            'empty history' => [
-                ['originalHash' => null],
-                [
-                    'failureReason' => $emptyHistoryFailure,
-                    'latestHash' => null,
-                    'historyCount' => 0,
-                    'shouldRequestCsv' => false,
-                    'hasAcquiredCsv' => false,
-                    'notifications' => [$errorDestination + ['text' => $errorPrefix . $emptyHistoryFailure]],
-                ],
-            ],
-            'Slack rejection' => [
-                ['slackReplies' => [$slackRejection]],
-                ['failureReason' => $slackFailure, 'notifications' => [$newDetails, $slackFailurePost]],
-            ],
-            'unexpected Slack reply' => [
-                ['slackReplies' => ['{"ok":true}']],
-                ['failureReason' => $slackFailure, 'notifications' => [$newDetails, $slackFailurePost]],
-            ],
-            'malformed CSV' => [
-                ['csv' => 'private unexpected contents'],
-                [
-                    'failureReason' => $invalidCsvFailure,
-                    'hasAcquiredCsv' => false,
-                    'notifications' => [$errorDestination + ['text' => $errorPrefix . $invalidCsvFailure]],
-                ],
-            ],
-            'check matches' => [
-                ['shouldCheck' => true],
-                [],
-            ],
-            'check hash missing from CSV' => [
-                ['shouldCheck' => true, 'originalHash' => $unmatchedHash],
-                [
-                    'failureReason' => 'difference 取得範囲に保存済みハッシュと一致する明細がありません。',
-                    'latestHash' => $unmatchedHash,
-                ],
-            ],
-            'check Slack settings' => [
-                ['shouldCheck' => true, 'settings' => ['ETC_SLACK_ERROR_CHANNEL_ID' => '']],
-                ['failureReason' => 'slack Slack通知の設定を確認できませんでした。'],
-            ],
-            'hash save fails after Slack success' => [
-                ['databaseFailure' => $denyHashSave],
-                ['failureReason' => $hashSaveFailure, 'notifications' => [$newDetails, $hashSaveFailurePost]],
-            ],
-            'hash save and error post fail' => [
-                ['databaseFailure' => $denyHashSave, 'slackReplies' => [1 => '{"ok":false}']],
-                [
-                    'failureReason' => $hashSaveFailure,
-                    'notificationError' => 'Slackエラー通知の成功を確認できませんでした。',
-                    'notifications' => [$newDetails, $hashSaveFailurePost],
-                ],
-            ],
-            'database connection fails' => [
-                $disconnected,
-                ['notifications' => [$errorDestination + ['text' => $errorPrefix . $connectionFailure]]]
-                    + $connectionFailureResult,
-            ],
-            'check database connection fails' => [
-                ['shouldCheck' => true] + $disconnected,
-                $connectionFailureResult,
-            ],
-            'history read fails' => [
-                [
-                    'databaseFailure' => [
-                        'setup' => 'RENAME TABLE etc_notification_history TO example_etc_history_unavailable',
-                        'cleanup' => 'RENAME TABLE example_etc_history_unavailable TO etc_notification_history',
-                    ],
-                ],
-                [
-                    'failureReason' => $historyReadFailure,
-                    'shouldRequestCsv' => false,
-                    'hasAcquiredCsv' => false,
-                    'notifications' => [$errorDestination + ['text' => $errorPrefix . $historyReadFailure]],
-                ],
-            ],
-            'expiry deletion fails' => [
-                [
-                    'databaseFailure' => [
-                        'setup' => "CREATE TRIGGER example_etc_fail_log_delete BEFORE DELETE ON etc_execution_log "
-                            . "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'private log deletion failure'",
-                        'cleanup' => 'DROP TRIGGER example_etc_fail_log_delete',
-                    ],
-                ],
-                [
-                    'failureReason' => $expiryDeletionFailure,
-                    'shouldRequestCsv' => false,
-                    'hasAcquiredCsv' => false,
-                    'retainedLogCount' => 2,
-                    'notifications' => [$errorDestination + ['text' => $errorPrefix . $expiryDeletionFailure]],
-                ],
-            ],
-            'execution log save fails' => [
-                ['databaseFailure' => $denyLogSave],
-                [
-                    'failureReason' => $logSaveFailure,
-                    'latestHash' => $latest['hash'],
-                    'historyCount' => 3,
-                    'hasWrittenExecution' => false,
-                    'notifications' => [$newDetails, $logSaveFailurePost],
-                ],
-            ],
-            'check execution log save fails' => [
-                ['shouldCheck' => true, 'databaseFailure' => $denyLogSave],
-                ['failureReason' => $logSaveFailure, 'hasWrittenExecution' => false],
-            ],
-            'Slack post and log save fail' => [
-                ['slackReplies' => [$slackRejection], 'databaseFailure' => $denyLogSave],
-                [
-                    'failureReason' => $slackFailure,
-                    'hasWrittenExecution' => false,
-                    'notifications' => [$newDetails, $slackFailurePost, $logSaveFailurePost],
-                ],
-            ],
-        ];
-
-        foreach ($cases as $name => [$conditions, $expected]) {
-            yield $name => [$conditions + $defaultConditions, $expected + $defaultExpected];
-        }
+        self::assertResult($result);
+        $this->assertHistory($this->details['latest']['hash'], 3);
+        $this->assertSlackPosts($this->newDetails);
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result);
     }
 
-    #[DataProvider('outcomes')]
-    public function testHistoryAndExecutionLog(array $conditions, array $expected): void
+    public function testUpdatesAnExistingHistoryEntryWhenItsHashReappears(): void
     {
-        $repository = new EtcNotificationRepository($this->connection);
-        if ($conditions['originalHash'] !== null) {
-            $historyStatement = $this->connection->prepare(
-                <<<'SQL'
-                    INSERT INTO etc_notification_history (usage_hash, notified_at)
-                    VALUES (:original_hash, '2024-01-01 02:00:00'), (:older_hash, '2023-01-01 01:00:00')
-                    SQL,
-            );
-            $historyStatement->execute([
-                'original_hash' => $conditions['originalHash'],
-                'older_hash' => $conditions['olderHash'],
-            ]);
+        $this->seedHistory(olderHash: $this->details['latest']['hash']);
+        $result = $this->createService()->run();
+
+        self::assertResult($result);
+        $this->assertHistory($this->details['latest']['hash'], 2);
+        $this->assertSlackPosts($this->newDetails);
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result);
+    }
+
+    public function testUnchangedUsageDoesNotPostOrAdvanceHistory(): void
+    {
+        $latestHash = $this->details['latest']['hash'];
+        $this->seedHistory(latestHash: $latestHash);
+        $result = $this->createService()->run();
+
+        self::assertResult($result);
+        $this->assertHistory($latestHash, 2);
+        $this->assertSlackPosts();
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result);
+    }
+
+    public function testPostsAllDetailsWhenTheStoredHashIsOutsideTheCsv(): void
+    {
+        $this->seedHistory(latestHash: str_repeat('0', 64));
+        $result = $this->createService()->run();
+
+        self::assertResult($result);
+        $this->assertHistory($this->details['latest']['hash'], 3);
+        $this->assertSlackPosts($this->newDetails . "\n\n" . $this->details['oldest']['text']);
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result);
+    }
+
+    public function testEmptyHistoryIsReportedBeforeRequestingCsv(): void
+    {
+        $result = $this->createService()->run();
+
+        $failure = 'history_read 移行元の利用明細ハッシュが登録されていません。';
+        self::assertResult($result, $failure);
+        $this->assertHistory(null, 0);
+        $this->assertSlackPosts(errorReasons: [$failure]);
+        self::assertCount(0, $this->etcRequests);
+        $this->assertExecutionLog($result, hasAcquiredCsv: false);
+    }
+
+    public function testMalformedCsvIsReportedWithoutUpdatingHistory(): void
+    {
+        $this->seedHistory();
+        $this->serveEtcCsv('private unexpected contents');
+        $result = $this->createService()->run();
+
+        $failure = 'csv_parse 利用明細CSVの見出しが確認済みの形式と一致しません。';
+        self::assertResult($result, $failure);
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts(errorReasons: [$failure]);
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result, hasAcquiredCsv: false);
+    }
+
+    public static function unsuccessfulSlackReplies(): array
+    {
+        return [
+            'rejected' => [self::SLACK_REJECTION],
+            'missing message timestamp' => ['{"ok":true}'],
+        ];
+    }
+
+    #[DataProvider('unsuccessfulSlackReplies')]
+    public function testNewDetailsPostFailureIsReportedWithoutUpdatingHistory(string $reply): void
+    {
+        $this->seedHistory();
+        $this->replyToSlackWith($reply);
+        $result = $this->createService()->run();
+
+        self::assertResult($result, self::SLACK_FAILURE);
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts($this->newDetails, [self::SLACK_FAILURE]);
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result);
+    }
+
+    public function testCheckModeMatchesHistoryWithoutPostingOrUpdatingIt(): void
+    {
+        $this->seedHistory();
+        $result = $this->createService()->run(shouldCheck: true);
+
+        self::assertResult($result);
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts();
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result, shouldCheck: true);
+    }
+
+    public function testCheckModeRequiresTheStoredHashInTheCsv(): void
+    {
+        $unmatchedHash = str_repeat('0', 64);
+        $this->seedHistory(latestHash: $unmatchedHash);
+        $result = $this->createService()->run(shouldCheck: true);
+
+        self::assertResult($result, 'difference 取得範囲に保存済みハッシュと一致する明細がありません。');
+        $this->assertHistory($unmatchedHash, 2);
+        $this->assertSlackPosts();
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result, shouldCheck: true);
+    }
+
+    public function testCheckModeValidatesTheErrorNotificationSettingsWithoutPosting(): void
+    {
+        $this->seedHistory();
+        $service = $this->createService(settings: ['ETC_SLACK_ERROR_CHANNEL_ID' => '']);
+        $result = $service->run(shouldCheck: true);
+
+        self::assertResult($result, 'slack Slack通知の設定を確認できませんでした。');
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts();
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result, shouldCheck: true);
+    }
+
+    public function testDatabaseConnectionFailureIsReportedWithoutAnExecutionLog(): void
+    {
+        $this->seedHistory();
+        $service = $this->createService(databasePassword: 'incorrect-example-password');
+        $result = $service->run();
+
+        $failure = 'データベースに接続できませんでした。';
+        self::assertResult($result, $failure);
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts(errorReasons: [$failure]);
+        self::assertCount(0, $this->etcRequests);
+        $this->assertRetainedLogsOnly(2);
+    }
+
+    public function testCheckModeDoesNotPostOnDatabaseConnectionFailure(): void
+    {
+        $this->seedHistory();
+        $service = $this->createService(databasePassword: 'incorrect-example-password');
+        $result = $service->run(shouldCheck: true);
+
+        self::assertResult($result, 'データベースに接続できませんでした。');
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts();
+        self::assertCount(0, $this->etcRequests);
+        $this->assertRetainedLogsOnly(2);
+    }
+
+    public function testHistoryReadFailureIsReportedBeforeRequestingCsv(): void
+    {
+        $this->seedHistory();
+        $this->connection->exec('RENAME TABLE etc_notification_history TO example_etc_history_unavailable');
+        try {
+            $result = $this->createService()->run();
+        } finally {
+            $this->connection->exec('RENAME TABLE example_etc_history_unavailable TO etc_notification_history');
         }
 
-        $this->connection->exec(
-            'INSERT INTO etc_execution_log (started_at, is_check, is_csv_acquired, exit_code, elapsed_milliseconds) '
-            . 'VALUES (UTC_TIMESTAMP(6) - INTERVAL 91 DAY, 0, 1, 0, 10), '
-            . '(UTC_TIMESTAMP(6) - INTERVAL 89 DAY, 0, 1, 0, 10)',
-        );
+        $failure = '利用明細ハッシュを読み込めませんでした。';
+        self::assertResult($result, $failure);
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts(errorReasons: [$failure]);
+        self::assertCount(0, $this->etcRequests);
+        $this->assertExecutionLog($result, hasAcquiredCsv: false);
+    }
 
+    public static function errorNotificationReplies(): array
+    {
+        return [
+            'acknowledged' => [self::SLACK_SUCCESS, null],
+            'rejected' => ['{"ok":false}', 'Slackエラー通知の成功を確認できませんでした。'],
+        ];
+    }
+
+    #[DataProvider('errorNotificationReplies')]
+    public function testHistoryWriteFailureReportsTheErrorAfterTheOriginalPost(
+        string $errorReply,
+        ?string $notificationError,
+    ): void {
+        $this->seedHistory();
+        $this->replyToSlackWith(self::SLACK_SUCCESS, $errorReply);
+        $this->connection->exec(
+            "CREATE TRIGGER example_etc_fail_hash_save BEFORE INSERT ON etc_notification_history "
+            . "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'private hash write failure'",
+        );
+        try {
+            $result = $this->createService()->run();
+        } finally {
+            $this->connection->exec('DROP TRIGGER example_etc_fail_hash_save');
+        }
+
+        $failure = 'Slack通知後に利用明細ハッシュを保存できませんでした。';
+        self::assertResult($result, $failure, $notificationError);
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts($this->newDetails, [$failure]);
+        $this->assertEtcCsvRequested();
+        $this->assertExecutionLog($result);
+    }
+
+    public function testExpiredLogDeletionFailureIsReportedBeforeRequestingCsv(): void
+    {
+        $this->seedHistory();
+        $this->connection->exec(
+            "CREATE TRIGGER example_etc_fail_log_delete BEFORE DELETE ON etc_execution_log "
+            . "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'private log deletion failure'",
+        );
+        try {
+            $result = $this->createService()->run();
+        } finally {
+            $this->connection->exec('DROP TRIGGER example_etc_fail_log_delete');
+        }
+
+        $failure = '期限切れの実行ログを削除できませんでした。';
+        self::assertResult($result, $failure);
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts(errorReasons: [$failure]);
+        self::assertCount(0, $this->etcRequests);
+        $this->assertExecutionLog($result, hasAcquiredCsv: false, retainedLogCount: 2);
+    }
+
+    public function testLogWriteFailureIsReportedAfterTheHashHasBeenSaved(): void
+    {
+        $this->seedHistory();
+        $result = $this->runWithLogWriteFailure();
+
+        self::assertResult($result, self::LOG_SAVE_FAILURE);
+        $this->assertHistory($this->details['latest']['hash'], 3);
+        $this->assertSlackPosts($this->newDetails, [self::LOG_SAVE_FAILURE]);
+        $this->assertEtcCsvRequested();
+        $this->assertRetainedLogsOnly(1);
+    }
+
+    public function testCheckModeDoesNotPostOnLogWriteFailure(): void
+    {
+        $this->seedHistory();
+        $result = $this->runWithLogWriteFailure(shouldCheck: true);
+
+        self::assertResult($result, self::LOG_SAVE_FAILURE);
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts();
+        $this->assertEtcCsvRequested();
+        $this->assertRetainedLogsOnly(1);
+    }
+
+    public function testLogWriteFailureAfterSlackFailureReportsBothAndKeepsTheFirstFailure(): void
+    {
+        $this->seedHistory();
+        $this->replyToSlackWith(self::SLACK_REJECTION);
+        $result = $this->runWithLogWriteFailure();
+
+        self::assertResult($result, self::SLACK_FAILURE);
+        $this->assertHistory($this->details['oldest']['hash'], 2);
+        $this->assertSlackPosts($this->newDetails, [self::SLACK_FAILURE, self::LOG_SAVE_FAILURE]);
+        $this->assertEtcCsvRequested();
+        $this->assertRetainedLogsOnly(1);
+    }
+
+    private static function connectionFactory(string $password): ConnectionFactory
+    {
+        return new ConnectionFactory(
+            $_ENV['TEST_DB_HOST'] ?? $_SERVER['TEST_DB_HOST'] ?? 'database',
+            '3306',
+            'example_database',
+            'example_database_user',
+            $password,
+        );
+    }
+
+    private function seedHistory(?string $latestHash = null, ?string $olderHash = null): void
+    {
+        $statement = $this->connection->prepare(
+            <<<'SQL'
+                INSERT INTO etc_notification_history (usage_hash, notified_at)
+                VALUES (:latest_hash, '2024-01-01 02:00:00'), (:older_hash, '2023-01-01 01:00:00')
+                SQL,
+        );
+        $statement->execute([
+            'latest_hash' => $latestHash ?? $this->details['oldest']['hash'],
+            'older_hash' => $olderHash ?? str_repeat('a', 64),
+        ]);
+    }
+
+    private function serveEtcCsv(string $csv): void
+    {
         $loginForm = <<<'HTML'
-                <form name="frm">
-                    <input name="risLoginId"><input type="password" name="risPassword">
-                    <input type="hidden" name="p" value="example">
-                    <input type="button" name="focusTarget"
-                        onclick="submitPage('frm','/etc/R?funccode=1013000000&nextfunc=1013000000');">
-                </form>
-                HTML;
-        $etcTransport = HandlerStack::create(new MockHandler([
+            <form name="frm">
+                <input name="risLoginId"><input type="password" name="risPassword">
+                <input type="hidden" name="p" value="example">
+                <input type="button" name="focusTarget"
+                    onclick="submitPage('frm','/etc/R?funccode=1013000000&nextfunc=1013000000');">
+            </form>
+            HTML;
+        $this->etcHandler->reset();
+        $this->etcHandler->append(
             new Response(
                 200,
                 ['Content-Type' => 'text/html; charset=UTF-8', 'Set-Cookie' => 'session=example'],
@@ -317,95 +401,137 @@ final class EtcNotificationServiceTest extends TestCase
                 ['Content-Type' => 'text/html; charset=UTF-8'],
                 '<a href="/logout">ログアウト</a><form name="frm"></form>',
             ),
-            new Response(200, ['Content-Type' => 'text/csv'], mb_convert_encoding($conditions['csv'], 'SJIS', 'UTF-8')),
-        ]));
-        $etcRequests = [];
-        $etcTransport->push(Middleware::history($etcRequests));
-
-        $slackReplies = array_replace(
-            array_fill(0, 3, '{"ok":true,"ts":"1234567890.123456"}'),
-            $conditions['slackReplies'],
+            new Response(200, ['Content-Type' => 'text/csv'], mb_convert_encoding($csv, 'SJIS', 'UTF-8')),
         );
-        $slackResponses = [];
-        foreach ($slackReplies as $reply) {
-            $slackResponses[] = new Response(200, [], $reply);
+    }
+
+    private function replyToSlackWith(string ...$replies): void
+    {
+        $this->slackHandler->reset();
+        foreach (array_pad($replies, 3, self::SLACK_SUCCESS) as $reply) {
+            $this->slackHandler->append(new Response(200, [], $reply));
         }
-        $slackTransport = HandlerStack::create(new MockHandler($slackResponses));
-        $slackRequests = [];
-        $slackTransport->push(Middleware::history($slackRequests));
+    }
 
-        $databasePassword = $conditions['databasePassword'];
-        $connectionFactory = $databasePassword === null ? $this->connectionFactory : new ConnectionFactory(
-            $_ENV['TEST_DB_HOST'] ?? $_SERVER['TEST_DB_HOST'] ?? 'database',
-            '3306',
-            'example_database',
-            'example_database_user',
-            $databasePassword,
-        );
-        $service = new EtcNotificationService(
-            $connectionFactory,
+    private function createService(
+        array $settings = [],
+        string $databasePassword = self::DATABASE_PASSWORD,
+    ): EtcNotificationService {
+        $etcTransport = HandlerStack::create($this->etcHandler);
+        $etcTransport->push(Middleware::history($this->etcRequests));
+        $slackTransport = HandlerStack::create($this->slackHandler);
+        $slackTransport->push(Middleware::history($this->slackRequests));
+
+        return new EtcNotificationService(
+            self::connectionFactory($databasePassword),
             new EtcCsvClient(new Client(['handler' => $etcTransport])),
             new SlackClient(new Client(['handler' => $slackTransport]), 'example-token'),
-            $conditions['settings'] + self::SETTINGS,
+            $settings + self::SETTINGS,
         );
+    }
 
-        $databaseFailure = $conditions['databaseFailure'];
-        if ($databaseFailure !== null) {
-            $this->connection->exec($databaseFailure['setup']);
-        }
+    private function runWithLogWriteFailure(bool $shouldCheck = false): array
+    {
+        $this->connection->exec(
+            "CREATE TRIGGER example_etc_fail_log_save BEFORE INSERT ON etc_execution_log "
+            . "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'private log write failure'",
+        );
         try {
-            $result = $service->run($conditions['shouldCheck']);
+            return $this->createService()->run($shouldCheck);
         } finally {
-            if ($databaseFailure !== null) {
-                $this->connection->exec($databaseFailure['cleanup']);
-            }
+            $this->connection->exec('DROP TRIGGER example_etc_fail_log_save');
         }
+    }
 
-        self::assertSame($expected['failureReason'] === null, $result['success']);
-        self::assertSame($expected['failureReason'], $result['failure_reason']);
-        self::assertSame($expected['notificationError'], $result['notification_error']);
-        self::assertSame($expected['latestHash'], $repository->findLatestHash());
-        self::assertSame(
-            $expected['historyCount'],
-            $this->connection->query('SELECT COUNT(*) FROM etc_notification_history')->fetchColumn(),
+    private static function assertResult(
+        array $result,
+        ?string $failureReason = null,
+        ?string $notificationError = null,
+    ): void {
+        self::assertSame($failureReason === null, $result['success']);
+        self::assertSame($failureReason, $result['failure_reason']);
+        self::assertSame($notificationError, $result['notification_error']);
+    }
+
+    private function assertHistory(?string $hash, int $count): void
+    {
+        $repository = new EtcNotificationRepository($this->connection);
+        self::assertSame($hash, $repository->findLatestHash());
+        $historyCount = $this->connection->query('SELECT COUNT(*) FROM etc_notification_history')->fetchColumn();
+        self::assertSame($count, $historyCount);
+    }
+
+    private function assertEtcCsvRequested(): void
+    {
+        self::assertCount(4, $this->etcRequests);
+        self::assertSame('session=example', $this->etcRequests[1]['request']->getHeaderLine('Cookie'));
+        self::assertStringContainsString(
+            'risPassword=example-password',
+            (string) $this->etcRequests[1]['request']->getBody(),
         );
-        self::assertCount($expected['shouldRequestCsv'] ? 4 : 0, $etcRequests);
-        if ($expected['shouldRequestCsv']) {
-            self::assertSame('session=example', $etcRequests[1]['request']->getHeaderLine('Cookie'));
-            self::assertStringContainsString(
-                'risPassword=example-password',
-                (string) $etcRequests[1]['request']->getBody(),
-            );
-            self::assertSame('GET', $etcRequests[2]['request']->getMethod());
-            self::assertSame('', (string) $etcRequests[2]['request']->getBody());
-            self::assertSame(75.0, $etcRequests[0]['options']['timeout']);
-        }
+        self::assertSame('GET', $this->etcRequests[2]['request']->getMethod());
+        self::assertSame('', (string) $this->etcRequests[2]['request']->getBody());
+        self::assertSame(75.0, $this->etcRequests[0]['options']['timeout']);
+    }
 
-        self::assertCount(count($expected['notifications']), $slackRequests);
-        foreach ($expected['notifications'] as $index => $notification) {
-            $request = $slackRequests[$index]['request'];
-            self::assertSame('https://slack.com/api/chat.postMessage', (string) $request->getUri());
-            self::assertSame([
-                'channel' => $notification['channel'],
-                'text' => $notification['text'],
+    private function assertSlackPosts(?string $successDetails = null, array $errorReasons = []): void
+    {
+        $expectedPosts = [];
+        if ($successDetails !== null) {
+            $expectedPosts[] = [
+                'channel' => 'C0000000001',
+                'text' => "明細のサンプル\n\n" . $successDetails,
                 'username' => 'Example ETC',
-                'icon_url' => $notification['icon_url'],
-            ], json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR));
+                'icon_url' => 'https://example.test/notification.png',
+            ];
+        }
+        foreach ($errorReasons as $reason) {
+            $expectedPosts[] = [
+                'channel' => 'C0000000002',
+                'text' => "エラーのサンプル\n\n" . $reason,
+                'username' => 'Example ETC',
+                'icon_url' => 'https://example.test/error.png',
+            ];
         }
 
+        self::assertCount(count($expectedPosts), $this->slackRequests);
+        foreach ($expectedPosts as $index => $post) {
+            $request = $this->slackRequests[$index]['request'];
+            self::assertSame('https://slack.com/api/chat.postMessage', (string) $request->getUri());
+            self::assertSame($post, json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR));
+        }
+    }
+
+    private function assertExecutionLog(
+        array $result,
+        bool $hasAcquiredCsv = true,
+        bool $shouldCheck = false,
+        int $retainedLogCount = 1,
+    ): void {
+        $logs = $this->executionLogs();
+        self::assertCount($retainedLogCount + 1, $logs);
+        self::assertSame(10, $logs[0]['elapsed_milliseconds']);
+
+        $log = $logs[$retainedLogCount];
+        self::assertSame((int) $shouldCheck, $log['is_check']);
+        self::assertSame((int) $hasAcquiredCsv, $log['is_csv_acquired']);
+        self::assertSame($result['success'] ? 0 : 1, $log['exit_code']);
+        self::assertSame($result['failure_reason'], $log['failure_reason']);
+        self::assertSame($result['notification_error'], $log['notification_error']);
+        self::assertIsInt($log['elapsed_milliseconds']);
+    }
+
+    private function assertRetainedLogsOnly(int $retainedLogCount): void
+    {
+        $logs = $this->executionLogs();
+        self::assertCount($retainedLogCount, $logs);
+        self::assertSame(10, $logs[0]['elapsed_milliseconds']);
+    }
+
+    private function executionLogs(): array
+    {
         $statement = $this->connection->prepare('SELECT * FROM etc_execution_log WHERE id > :id ORDER BY id');
         $statement->execute(['id' => $this->lastExistingExecutionId]);
-        $logs = $statement->fetchAll(PDO::FETCH_ASSOC);
-        self::assertCount($expected['retainedLogCount'] + (int) $expected['hasWrittenExecution'], $logs);
-        self::assertSame(10, $logs[0]['elapsed_milliseconds']);
-        if ($expected['hasWrittenExecution']) {
-            $log = $logs[$expected['retainedLogCount']];
-            self::assertSame((int) $conditions['shouldCheck'], $log['is_check']);
-            self::assertSame((int) $expected['hasAcquiredCsv'], $log['is_csv_acquired']);
-            self::assertSame($expected['failureReason'] === null ? 0 : 1, $log['exit_code']);
-            self::assertSame($expected['failureReason'], $log['failure_reason']);
-            self::assertSame($expected['notificationError'], $log['notification_error']);
-            self::assertIsInt($log['elapsed_milliseconds']);
-        }
+        return $statement->fetchAll(PDO::FETCH_ASSOC);
     }
 }
