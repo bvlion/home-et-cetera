@@ -43,7 +43,7 @@ final class EtcNotificationServiceTest extends TestCase
     private MockHandler $slackHandler;
     private array $etcRequests = [];
     private array $slackRequests = [];
-    private array $details;
+    private array $details = [];
     private string $newDetails;
 
     protected function setUp(): void
@@ -58,15 +58,17 @@ final class EtcNotificationServiceTest extends TestCase
             . '(UTC_TIMESTAMP(6) - INTERVAL 89 DAY, 0, 1, 0, 10)',
         );
 
-        $fixture = json_decode(
+        $expectedDetails = json_decode(
             file_get_contents(__DIR__ . '/fixtures/etc-usage-details.json'),
             true,
             flags: JSON_THROW_ON_ERROR,
         );
-        $this->details = $fixture['details'];
+        foreach ($expectedDetails as $name => $text) {
+            $this->details[$name] = ['text' => $text, 'hash' => hash('sha256', $text)];
+        }
         $this->newDetails = $this->details['latest']['text'] . "\n\n" . $this->details['middle']['text'];
         $this->etcHandler = new MockHandler();
-        $this->serveEtcCsv($fixture['csv']);
+        $this->serveEtcCsv(file_get_contents(__DIR__ . '/fixtures/etc-usage.csv'));
         $this->slackHandler = new MockHandler();
         $this->replyToSlackWith();
     }
@@ -110,10 +112,11 @@ final class EtcNotificationServiceTest extends TestCase
     {
         $latestHash = $this->details['latest']['hash'];
         $this->seedHistory(latestHash: $latestHash);
+        $historyBefore = $this->notificationHistory();
         $result = $this->createService()->run();
 
         self::assertResult($result);
-        $this->assertHistory($latestHash, 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts();
         $this->assertEtcCsvRequested();
         $this->assertExecutionLog($result);
@@ -135,9 +138,9 @@ final class EtcNotificationServiceTest extends TestCase
     {
         $result = $this->createService()->run();
 
-        $failure = 'history_read 移行元の利用明細ハッシュが登録されていません。';
+        $failure = 'history_read 利用明細ハッシュが登録されていません。';
         self::assertResult($result, $failure);
-        $this->assertHistory(null, 0);
+        self::assertSame([], $this->notificationHistory());
         $this->assertSlackPosts(errorReasons: [$failure]);
         self::assertCount(0, $this->etcRequests);
         $this->assertExecutionLog($result, hasAcquiredCsv: false);
@@ -146,12 +149,13 @@ final class EtcNotificationServiceTest extends TestCase
     public function testMalformedCsvIsReportedWithoutUpdatingHistory(): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $this->serveEtcCsv('private unexpected contents');
         $result = $this->createService()->run();
 
         $failure = 'csv_parse 利用明細CSVの見出しが確認済みの形式と一致しません。';
         self::assertResult($result, $failure);
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts(errorReasons: [$failure]);
         $this->assertEtcCsvRequested();
         $this->assertExecutionLog($result, hasAcquiredCsv: false);
@@ -169,11 +173,12 @@ final class EtcNotificationServiceTest extends TestCase
     public function testNewDetailsPostFailureIsReportedWithoutUpdatingHistory(string $reply): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $this->replyToSlackWith($reply);
         $result = $this->createService()->run();
 
         self::assertResult($result, self::SLACK_FAILURE);
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts($this->newDetails, [self::SLACK_FAILURE]);
         $this->assertEtcCsvRequested();
         $this->assertExecutionLog($result);
@@ -182,10 +187,11 @@ final class EtcNotificationServiceTest extends TestCase
     public function testCheckModeMatchesHistoryWithoutPostingOrUpdatingIt(): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $result = $this->createService()->run(shouldCheck: true);
 
         self::assertResult($result);
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts();
         $this->assertEtcCsvRequested();
         $this->assertExecutionLog($result, shouldCheck: true);
@@ -195,10 +201,11 @@ final class EtcNotificationServiceTest extends TestCase
     {
         $unmatchedHash = str_repeat('0', 64);
         $this->seedHistory(latestHash: $unmatchedHash);
+        $historyBefore = $this->notificationHistory();
         $result = $this->createService()->run(shouldCheck: true);
 
         self::assertResult($result, 'difference 取得範囲に保存済みハッシュと一致する明細がありません。');
-        $this->assertHistory($unmatchedHash, 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts();
         $this->assertEtcCsvRequested();
         $this->assertExecutionLog($result, shouldCheck: true);
@@ -207,11 +214,12 @@ final class EtcNotificationServiceTest extends TestCase
     public function testCheckModeValidatesTheErrorNotificationSettingsWithoutPosting(): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $service = $this->createService(settings: ['ETC_SLACK_ERROR_CHANNEL_ID' => '']);
         $result = $service->run(shouldCheck: true);
 
         self::assertResult($result, 'slack Slack通知の設定を確認できませんでした。');
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts();
         $this->assertEtcCsvRequested();
         $this->assertExecutionLog($result, shouldCheck: true);
@@ -220,12 +228,13 @@ final class EtcNotificationServiceTest extends TestCase
     public function testDatabaseConnectionFailureIsReportedWithoutAnExecutionLog(): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $service = $this->createService(databasePassword: 'incorrect-example-password');
         $result = $service->run();
 
         $failure = 'データベースに接続できませんでした。';
         self::assertResult($result, $failure);
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts(errorReasons: [$failure]);
         self::assertCount(0, $this->etcRequests);
         $this->assertRetainedLogsOnly(2);
@@ -234,11 +243,12 @@ final class EtcNotificationServiceTest extends TestCase
     public function testCheckModeDoesNotPostOnDatabaseConnectionFailure(): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $service = $this->createService(databasePassword: 'incorrect-example-password');
         $result = $service->run(shouldCheck: true);
 
         self::assertResult($result, 'データベースに接続できませんでした。');
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts();
         self::assertCount(0, $this->etcRequests);
         $this->assertRetainedLogsOnly(2);
@@ -247,6 +257,7 @@ final class EtcNotificationServiceTest extends TestCase
     public function testHistoryReadFailureIsReportedBeforeRequestingCsv(): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $this->connection->exec('RENAME TABLE etc_notification_history TO example_etc_history_unavailable');
         try {
             $result = $this->createService()->run();
@@ -256,7 +267,7 @@ final class EtcNotificationServiceTest extends TestCase
 
         $failure = '利用明細ハッシュを読み込めませんでした。';
         self::assertResult($result, $failure);
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts(errorReasons: [$failure]);
         self::assertCount(0, $this->etcRequests);
         $this->assertExecutionLog($result, hasAcquiredCsv: false);
@@ -276,6 +287,7 @@ final class EtcNotificationServiceTest extends TestCase
         ?string $notificationError,
     ): void {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $this->replyToSlackWith(self::SLACK_SUCCESS, $errorReply);
         $this->connection->exec(
             "CREATE TRIGGER example_etc_fail_hash_save BEFORE INSERT ON etc_notification_history "
@@ -289,7 +301,7 @@ final class EtcNotificationServiceTest extends TestCase
 
         $failure = 'Slack通知後に利用明細ハッシュを保存できませんでした。';
         self::assertResult($result, $failure, $notificationError);
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts($this->newDetails, [$failure]);
         $this->assertEtcCsvRequested();
         $this->assertExecutionLog($result);
@@ -298,6 +310,7 @@ final class EtcNotificationServiceTest extends TestCase
     public function testExpiredLogDeletionFailureIsReportedBeforeRequestingCsv(): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $this->connection->exec(
             "CREATE TRIGGER example_etc_fail_log_delete BEFORE DELETE ON etc_execution_log "
             . "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'private log deletion failure'",
@@ -310,7 +323,7 @@ final class EtcNotificationServiceTest extends TestCase
 
         $failure = '期限切れの実行ログを削除できませんでした。';
         self::assertResult($result, $failure);
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts(errorReasons: [$failure]);
         self::assertCount(0, $this->etcRequests);
         $this->assertExecutionLog($result, hasAcquiredCsv: false, retainedLogCount: 2);
@@ -331,10 +344,11 @@ final class EtcNotificationServiceTest extends TestCase
     public function testCheckModeDoesNotPostOnLogWriteFailure(): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $result = $this->runWithLogWriteFailure(shouldCheck: true);
 
         self::assertResult($result, self::LOG_SAVE_FAILURE);
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts();
         $this->assertEtcCsvRequested();
         $this->assertRetainedLogsOnly(1);
@@ -343,14 +357,47 @@ final class EtcNotificationServiceTest extends TestCase
     public function testLogWriteFailureAfterSlackFailureReportsBothAndKeepsTheFirstFailure(): void
     {
         $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
         $this->replyToSlackWith(self::SLACK_REJECTION);
         $result = $this->runWithLogWriteFailure();
 
         self::assertResult($result, self::SLACK_FAILURE);
-        $this->assertHistory($this->details['oldest']['hash'], 2);
+        self::assertSame($historyBefore, $this->notificationHistory());
         $this->assertSlackPosts($this->newDetails, [self::SLACK_FAILURE, self::LOG_SAVE_FAILURE]);
         $this->assertEtcCsvRequested();
         $this->assertRetainedLogsOnly(1);
+    }
+
+    public function testDeletesOnlyExecutionLogsOlderThanNinetyDays(): void
+    {
+        $this->seedHistory();
+        $historyBefore = $this->notificationHistory();
+        $logsBefore = $this->executionLogs();
+        self::assertCount(2, $logsBefore);
+
+        $timestamp = (int) $this->connection->query('SELECT UNIX_TIMESTAMP()')->fetchColumn();
+        $this->connection->exec('SET timestamp = ' . $timestamp);
+        try {
+            $this->connection->exec(
+                <<<'SQL'
+                    INSERT INTO etc_execution_log (
+                        started_at, is_check, is_csv_acquired, exit_code, elapsed_milliseconds
+                    ) VALUES
+                        (UTC_TIMESTAMP(6) - INTERVAL 90 DAY - INTERVAL 1 MICROSECOND, 0, 1, 0, 11),
+                        (UTC_TIMESTAMP(6) - INTERVAL 90 DAY, 0, 1, 0, 12),
+                        (UTC_TIMESTAMP(6) - INTERVAL 90 DAY + INTERVAL 1 MICROSECOND, 0, 1, 0, 13)
+                    SQL,
+            );
+            $boundaryLogs = array_slice($this->executionLogs(), count($logsBefore));
+            self::assertCount(3, $boundaryLogs);
+
+            (new EtcNotificationRepository($this->connection))->deleteExpiredExecutions();
+
+            self::assertSame([$logsBefore[1], $boundaryLogs[1], $boundaryLogs[2]], $this->executionLogs());
+            self::assertSame($historyBefore, $this->notificationHistory());
+        } finally {
+            $this->connection->exec('SET timestamp = 0');
+        }
     }
 
     private static function connectionFactory(string $password): ConnectionFactory
@@ -453,7 +500,7 @@ final class EtcNotificationServiceTest extends TestCase
         self::assertSame($notificationError, $result['notification_error']);
     }
 
-    private function assertHistory(?string $hash, int $count): void
+    private function assertHistory(string $hash, int $count): void
     {
         $repository = new EtcNotificationRepository($this->connection);
         self::assertSame($hash, $repository->findLatestHash());
@@ -461,9 +508,17 @@ final class EtcNotificationServiceTest extends TestCase
         self::assertSame($count, $historyCount);
     }
 
+    private function notificationHistory(): array
+    {
+        return $this->connection
+            ->query('SELECT usage_hash, notified_at FROM etc_notification_history ORDER BY usage_hash')
+            ->fetchAll(PDO::FETCH_ASSOC);
+    }
+
     private function assertEtcCsvRequested(): void
     {
         self::assertCount(4, $this->etcRequests);
+        self::assertSame('cadence-xs', $this->etcRequests[0]['request']->getHeaderLine('User-Agent'));
         self::assertSame('session=example', $this->etcRequests[1]['request']->getHeaderLine('Cookie'));
         self::assertStringContainsString(
             'risPassword=example-password',

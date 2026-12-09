@@ -48,12 +48,12 @@ final class EtcNotificationService
             $repository->deleteExpiredExecutions();
 
             $stage = 'history_read';
-            $beforeHash = $repository->findLatestHash();
-            if ($beforeHash === null) {
-                throw new UnexpectedValueException('移行元の利用明細ハッシュが登録されていません。');
+            $savedHash = $repository->findLatestHash();
+            if ($savedHash === null) {
+                throw new UnexpectedValueException('利用明細ハッシュが登録されていません。');
             }
 
-            if (preg_match('/\A[0-9a-f]{64}\z/', $beforeHash) !== 1) {
+            if (preg_match('/\A[0-9a-f]{64}\z/', $savedHash) !== 1) {
                 throw new UnexpectedValueException('保存済みの利用明細ハッシュの書式が正しくありません。');
             }
 
@@ -70,7 +70,7 @@ final class EtcNotificationService
             $hasAcquiredCsv = true;
 
             $stage = 'difference';
-            $difference = EtcUsageDetails::difference($rows, $beforeHash);
+            $difference = EtcUsageDetails::difference($rows, $savedHash);
             if ($shouldCheck && !$difference['hasStateMatch']) {
                 throw new UnexpectedValueException('取得範囲に保存済みハッシュと一致する明細がありません。');
             }

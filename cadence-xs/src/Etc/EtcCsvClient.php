@@ -40,7 +40,7 @@ final class EtcCsvClient
                         throw new UnexpectedValueException('送信先が公式サイトの同一オリジンではありません。');
                     }
 
-                    $headers = ['User-Agent' => 'etc-use-service-scraping-php'];
+                    $headers = ['User-Agent' => 'cadence-xs'];
                     if ($referer !== '') {
                         $headers['Referer'] = $referer;
                     }
@@ -216,7 +216,6 @@ final class EtcCsvClient
                     if (!$logoutControl instanceof DOMElement) {
                         throw new UnexpectedValueException('ログイン後の画面を識別できず、認証を確認できませんでした。');
                     }
-                    // Ruby版と同じ送信先を、認証後のフォームから開く。
                     $stage = 'csv_page';
                     $forms = $xpath->query('//form[@name="frm"]');
                     if ($forms->length !== 1) {

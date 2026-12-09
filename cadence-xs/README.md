@@ -74,7 +74,7 @@ PDFには同梱のIPAexゴシックを使用し、本文内のCID画像を埋め
 
 ### ETC利用明細通知
 
-定期実行はholidays-webhook-serverの時間トリガーから日本時間の毎時11分に`POST /api/etc/notify`を呼び出す構成です。ETCのCSVから固定書式の明細を組み立て、Slack投稿とSHA-256の計算に使います。
+定期実行はholidays-webhook-serverの時間トリガーから日本時間の毎時11分に`POST /api/etc/notify`を呼び出す構成です。Shift_JISのCSVは、所定の見出しと明細行の15列を検証します。空欄と引用符付き空文字は欠損として扱い、出口の日付と時刻は必須です。固定書式の明細を組み立て、Slack投稿とSHA-256の計算に使います。
 
 通常実行と`--check`には、`etc_notification_history`に保存済みのハッシュが必要です。履歴が空か、最新ハッシュが小文字の16進数64桁でなければ、CSV取得前に処理が失敗します。
 

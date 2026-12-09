@@ -8,7 +8,7 @@ use UnexpectedValueException;
 
 final class EtcUsageDetails
 {
-    /** @return list<list<?string>> */
+    /** @return list<list<string>> */
     public static function parse(string $csv): array
     {
         if (!mb_check_encoding($csv, 'SJIS')) {
@@ -16,62 +16,57 @@ final class EtcUsageDetails
         }
 
         $csv = mb_convert_encoding($csv, 'UTF-8', 'SJIS');
-        $rows = [];
-        $row = [];
-        // PHPの標準CSV関数は、Rubyが区別する値なしと引用符付き空文字を同じ値にする。
-        $fieldPattern = '~\G("[^"]*+(?:""[^"]*+)*+"|[^",\r\n]*)(,|\r\n|\n|\r|\z)~';
-        for ($offset = 0, $size = strlen($csv); $offset < $size || $row !== [];) {
-            if (!preg_match($fieldPattern, $csv, $field, 0, $offset)) {
-                throw new UnexpectedValueException('利用明細CSVの行を読み取れませんでした。');
-            }
-            $value = $field[1];
-            $row[] = str_starts_with($value, '"') ? str_replace('""', '"', substr($value, 1, -1))
-                : ($value === '' ? null : $value);
-            $offset += strlen($field[0]);
-            if ($field[2] !== ',') {
-                $rows[] = $row;
-                $row = [];
-            }
-        }
         $expectedHeader = [
             '利用年月日（自）', '時分（自）', '利用年月日（至）', '時分（至）', '利用ＩＣ（自）', '利用ＩＣ（至）',
             '割引前料金', 'ＥＴＣ割引額', '通行料金', '還元額適用料金', '後納料金', '車種', '車両番号', 'ＥＣカード番号', '備考',
         ];
-        if (array_shift($rows) !== $expectedHeader) {
-            throw new UnexpectedValueException('利用明細CSVの見出しが確認済みの形式と一致しません。');
+        $stream = fopen('php://memory', 'w+');
+        if ($stream === false) {
+            throw new UnexpectedValueException('利用明細CSVの読み取りを開始できませんでした。');
         }
-        foreach ($rows as $row) {
-            if (count($row) !== count($expectedHeader) || $row[2] === null || $row[3] === null) {
-                throw new UnexpectedValueException('利用明細CSVの明細行の列数または必須項目が正しくありません。');
+        try {
+            if (fwrite($stream, $csv) !== strlen($csv) || !rewind($stream)) {
+                throw new UnexpectedValueException('利用明細CSVの読み取りを開始できませんでした。');
             }
+            if (fgetcsv($stream, escape: '') !== $expectedHeader) {
+                throw new UnexpectedValueException('利用明細CSVの見出しが確認済みの形式と一致しません。');
+            }
+
+            $rows = [];
+            while (($row = fgetcsv($stream, escape: '')) !== false) {
+                if (count($row) !== count($expectedHeader) || $row[2] === '' || $row[3] === '') {
+                    throw new UnexpectedValueException('利用明細CSVの明細行の列数または必須項目が正しくありません。');
+                }
+                $rows[] = $row;
+            }
+            return $rows;
+        } finally {
+            fclose($stream);
         }
-        return $rows;
     }
 
     /**
-     * @param list<list<?string>> $rows
+     * @param list<list<string>> $rows
      * @return array{latestHash: ?string, hasStateMatch: bool, details: string}
      */
     public static function difference(
         array $rows,
-        string $beforeHash,
+        string $savedHash,
     ): array {
         $newDetails = [];
         $latestHash = null;
         $hasStateMatch = false;
-        // Ruby converts Shift_JIS 0x815C in interchange names to U+2014; mbstring uses U+2015.
-        $interchangeCharacterMap = ["\u{2015}" => "\u{2014}"];
         foreach (array_reverse($rows) as $row) {
-            $entry = $row[0] !== null && $row[1] !== null ? $row[0] . ' ' . $row[1] : '';
+            $entry = $row[0] !== '' && $row[1] !== '' ? $row[0] . ' ' . $row[1] : '';
             $exit = $row[2] . ' ' . $row[3];
-            $amount = $row[8] === null ? '' : preg_replace('/(\d)(?=(\d{3})+(?!\d))/', '$1,', $row[8]) . ' 円';
-            $entryInterchange = $row[4] === null ? '' : ' = ' . strtr($row[4], $interchangeCharacterMap);
-            $exitInterchange = $row[5] === null ? '' : ' = ' . strtr($row[5], $interchangeCharacterMap);
+            $amount = $row[8] === '' ? '' : preg_replace('/(\d)(?=(\d{3})+(?!\d))/', '$1,', $row[8]) . ' 円';
+            $entryInterchange = $row[4] === '' ? '' : ' = ' . $row[4];
+            $exitInterchange = $row[5] === '' ? '' : ' = ' . $row[5];
             $detail = '入: ' . $entry . $entryInterchange . "\n"
                 . '出: ' . $exit . $exitInterchange . "\n"
                 . '暫定金額: ' . $amount . "\n";
             $hash = hash('sha256', $detail);
-            if ($hash === $beforeHash) {
+            if ($hash === $savedHash) {
                 $hasStateMatch = true;
                 break;
             }
