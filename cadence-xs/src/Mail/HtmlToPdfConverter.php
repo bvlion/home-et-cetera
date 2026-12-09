@@ -112,14 +112,10 @@ final class HtmlToPdfConverter
         ?ClientInterface $httpClient = null,
         ?callable $hostResolver = null,
     ): string {
-        $writeImageFailure = static function (
-            string $source,
-            string $failureReason,
-        ): void {
+        $writeImageFailure = static function (string $failureReason): void {
             $message = json_encode(
                 [
                     'event' => 'pdf_image_failed',
-                    'src' => $source,
                     'failure_reason' => $failureReason,
                 ],
                 JSON_UNESCAPED_SLASHES
@@ -810,10 +806,7 @@ final class HtmlToPdfConverter
                         || str_starts_with($lowerSource, 'http://')
                         || str_starts_with($lowerSource, 'https://')
                     ) {
-                        $writeImageFailure(
-                            $source,
-                            $failureReason ?? 'unknown',
-                        );
+                        $writeImageFailure($failureReason ?? 'unknown');
                         $alternativeText = $image->getAttribute('alt');
 
                         if ($alternativeText !== '') {
@@ -850,10 +843,7 @@ final class HtmlToPdfConverter
                         || str_starts_with($lowerSource, 'http://')
                         || str_starts_with($lowerSource, 'https://')
                     ) {
-                        $writeImageFailure(
-                            $source,
-                            'data_uri_html_size_limit',
-                        );
+                        $writeImageFailure('data_uri_html_size_limit');
                     }
 
                     $alternativeText = $image->getAttribute('alt');

@@ -18,6 +18,7 @@ use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
+use PDOException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -129,7 +130,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $result,
         );
         self::assertCount(1, $requestHistory);
@@ -211,7 +212,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $result,
         );
         $payload = json_decode(
@@ -306,7 +307,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $result,
         );
         $payload = json_decode(
@@ -374,7 +375,13 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => false, 'failure_count' => 1],
+            [
+                'success' => false,
+                'failure_count' => 1,
+                'failure_details' => [
+                    ['stage' => 'slack_display_data', 'reason' => 'display_data_missing', 'count' => 1],
+                ],
+            ],
             $service->process(),
         );
         self::assertCount(0, $requestHistory);
@@ -406,7 +413,7 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $service->process(),
         );
         self::assertCount(0, $requestHistory);
@@ -453,10 +460,55 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $service->process(),
         );
         self::assertCount(0, $requestHistory);
+    }
+
+    public function testMailSearchFailureLogsOnlyStageAndRethrows(): void
+    {
+        $mailRuleRepository = $this->createStub(MailRuleRepository::class);
+        $mailRuleRepository->method('findEnabledRules')->willReturn([
+            [
+                'target_from' => 'example-sender',
+                'to_folder' => 'ExampleArchive',
+                'channel_id' => null,
+                'user_name' => null,
+                'icon_url' => null,
+                'prefix_format' => null,
+            ],
+        ]);
+        $failure = new RuntimeException('Example private IMAP response.');
+        $mailbox = $this->createMock(ImapMailbox::class);
+        $mailbox->method('searchMessages')->willThrowException($failure);
+        $mailbox->expects(self::once())->method('disconnect');
+        $service = new MailProcessingService(
+            $mailRuleRepository,
+            $mailbox,
+            new MimeMessageDecoder(),
+            new HtmlToPdfConverter(),
+            $this->createStub(MailProcessingHistoryRepository::class),
+            new SlackClient(new Client(['handler' => new MockHandler()]), 'example-token'),
+            'example-mailbox',
+        );
+        $logPath = tempnam(sys_get_temp_dir(), 'cadence-xs-test-');
+        self::assertNotFalse($logPath);
+        $previousErrorLog = ini_set('error_log', $logPath);
+
+        try {
+            $service->process();
+            self::fail('メール一覧の取得が失敗しませんでした。');
+        } catch (RuntimeException $exception) {
+            self::assertSame($failure, $exception);
+            $log = file_get_contents($logPath);
+            self::assertIsString($log);
+            self::assertStringContainsString('cadence-xs mail processing failed at mail_search', $log);
+            self::assertStringNotContainsString($failure->getMessage(), $log);
+        } finally {
+            ini_set('error_log', (string) $previousErrorLog);
+            unlink($logPath);
+        }
     }
 
     public function testSlackFailureDoesNotMoveMessage(): void
@@ -521,12 +573,18 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => false, 'failure_count' => 1],
+            [
+                'success' => false,
+                'failure_count' => 1,
+                'failure_details' => [
+                    ['stage' => 'slack_post', 'reason' => 'channel_not_found', 'count' => 1],
+                ],
+            ],
             $service->process(),
         );
     }
 
-    public function testBodyFetchFailureDoesNotProcessMessageAndContinues(): void
+    public function testDifferentFailuresAreCountedSafelyAndProcessingContinues(): void
     {
         $mailRuleRepository = $this->createStub(MailRuleRepository::class);
         $mailRuleRepository->method('findEnabledRules')->willReturn([
@@ -542,20 +600,16 @@ final class MailProcessingServiceTest extends TestCase
         $mailbox = $this->createMock(ImapMailbox::class);
         $mailbox->expects(self::once())->method('connect');
         $mailbox->method('getUidValidity')->willReturn(123456);
-        $mailbox->method('searchMessages')->willReturn([
-            [
-                'uid' => 101,
+        $mailbox->method('searchMessages')->willReturn(array_map(
+            static fn (int $uid): array => [
+                'uid' => $uid,
                 'sender' => 'example-sender@example.test',
-                'subject' => 'Example first message.',
+                'subject' => 'Example private subject.',
             ],
-            [
-                'uid' => 102,
-                'sender' => 'example-sender@example.test',
-                'subject' => 'Example second message.',
-            ],
-        ]);
+            range(101, 108),
+        ));
         $mailbox
-            ->expects(self::exactly(2))
+            ->expects(self::exactly(7))
             ->method('readMessage')
             ->willReturnCallback(
                 function (
@@ -567,58 +621,89 @@ final class MailProcessingServiceTest extends TestCase
                         $decoder,
                     );
 
-                    if ($uid === 101) {
+                    if ($uid === 101 || $uid === 102) {
                         throw new RuntimeException(
                             'IMAP message body fetch failed.',
                         );
                     }
 
-                    self::assertSame(102, $uid);
-
                     return [
-                        'subject' => 'Example successful subject.',
-                        'body' => 'Example successful body.',
+                        'subject' => 'Example private subject.',
+                        'body' => 'Example private body.',
                         'html_body' => '',
                         'received_at' => $this->exampleReceivedAt(),
                     ];
                 },
             );
+        $seenUids = [];
+        $mailbox->expects(self::exactly(2))->method('markMessageAsSeen')->willReturnCallback(
+            static function (int $uid) use (&$seenUids): void {
+                $seenUids[] = $uid;
+            },
+        );
+        $movedUids = [];
         $mailbox
-            ->expects(self::once())
-            ->method('markMessageAsSeen')
-            ->with(102);
-        $mailbox
-            ->expects(self::once())
+            ->expects(self::exactly(2))
             ->method('moveMessage')
-            ->with(102, 'ExampleArchive');
+            ->with(self::anything(), 'ExampleArchive')
+            ->willReturnCallback(static function (int $uid) use (&$movedUids): void {
+                $movedUids[] = $uid;
+            });
         $mailbox->expects(self::once())->method('disconnect');
         $historyRepository = $this->createMock(
             MailProcessingHistoryRepository::class,
         );
         $historyRepository
-            ->expects(self::exactly(2))
+            ->expects(self::exactly(8))
             ->method('find')
-            ->willReturn(null);
+            ->willReturnCallback(static function (string $mailboxIdentifier, int $uidValidity, int $uid): ?array {
+                if ($uid === 105) {
+                    throw new PDOException('Example private database read error.');
+                }
+
+                return null;
+            });
         $historyRepository
-            ->expects(self::once())
+            ->expects(self::exactly(3))
             ->method('recordSlackPosted')
             ->with(
                 'example-mailbox',
                 123456,
-                102,
+                self::anything(),
                 '1234567890.123456',
-            );
+            )
+            ->willReturnCallback(static function (string $mailboxIdentifier, int $uidValidity, int $uid): void {
+                if ($uid === 106) {
+                    throw new PDOException('Example private database write error.');
+                }
+            });
+        $completedUids = [];
         $historyRepository
-            ->expects(self::once())
+            ->expects(self::exactly(2))
             ->method('markCompleted')
-            ->with('example-mailbox', 123456, 102);
+            ->with('example-mailbox', 123456, self::anything())
+            ->willReturnCallback(static function (
+                string $mailboxIdentifier,
+                int $uidValidity,
+                int $uid,
+            ) use (&$completedUids): void {
+                if ($uid === 107) {
+                    throw new PDOException('Example private completion error.');
+                }
+
+                $completedUids[] = $uid;
+            });
         $requestHistory = [];
         $mockHandler = new MockHandler([
             new Response(
                 200,
                 [],
-                '{"ok":true,"ts":"1234567890.123456"}',
+                '{"ok":false,"error":"channel_not_found","detail":"C0000000000"}',
             ),
+            new Response(200, [], '{"ok":false,"error":"example_private_token"}'),
+            new Response(200, [], '{"ok":true,"ts":"1234567890.123456"}'),
+            new Response(200, [], '{"ok":true,"ts":"1234567890.123456"}'),
+            new Response(200, [], '{"ok":true,"ts":"1234567890.123456"}'),
         ]);
         $handlerStack = HandlerStack::create($mockHandler);
         $handlerStack->push(Middleware::history($requestHistory));
@@ -635,11 +720,25 @@ final class MailProcessingServiceTest extends TestCase
             'example-mailbox',
         );
 
-        self::assertSame(
-            ['success' => false, 'failure_count' => 1],
-            $service->process(),
-        );
-        self::assertCount(1, $requestHistory);
+        $result = $service->process();
+
+        self::assertSame([
+            'success' => false,
+            'failure_count' => 7,
+            'failure_details' => [
+                ['stage' => 'mail_read', 'reason' => 'body_fetch_failed', 'count' => 2],
+                ['stage' => 'slack_post', 'reason' => 'channel_not_found', 'count' => 1],
+                ['stage' => 'slack_post', 'reason' => 'api_request_failed', 'count' => 1],
+                ['stage' => 'history_read', 'reason' => 'database_query_failed', 'count' => 1],
+                ['stage' => 'history_record_slack_post', 'reason' => 'database_query_failed', 'count' => 1],
+                ['stage' => 'history_mark_completed', 'reason' => 'database_query_failed', 'count' => 1],
+            ],
+        ], $result);
+        self::assertSame($result['failure_count'], array_sum(array_column($result['failure_details'], 'count')));
+        self::assertSame([107, 108], $seenUids);
+        self::assertSame([107, 108], $movedUids);
+        self::assertSame([108], $completedUids);
+        self::assertCount(5, $requestHistory);
     }
 
     public function testSeenFailureKeepsSlackPostedHistoryIncomplete(): void
@@ -718,7 +817,13 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => false, 'failure_count' => 1],
+            [
+                'success' => false,
+                'failure_count' => 1,
+                'failure_details' => [
+                    ['stage' => 'mail_mark_seen', 'reason' => 'operation_failed', 'count' => 1],
+                ],
+            ],
             $service->process(),
         );
         self::assertCount(1, $requestHistory);
@@ -791,7 +896,13 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => false, 'failure_count' => 1],
+            [
+                'success' => false,
+                'failure_count' => 1,
+                'failure_details' => [
+                    ['stage' => 'mail_move', 'reason' => 'operation_failed', 'count' => 1],
+                ],
+            ],
             $service->process(),
         );
     }
@@ -861,7 +972,7 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $service->process(),
         );
         self::assertCount(0, $requestHistory);
@@ -943,7 +1054,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $result,
         );
         self::assertCount(0, $requestHistory);
@@ -1013,7 +1124,13 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => false, 'failure_count' => 1],
+            [
+                'success' => false,
+                'failure_count' => 1,
+                'failure_details' => [
+                    ['stage' => 'mail_move', 'reason' => 'operation_failed', 'count' => 1],
+                ],
+            ],
             $firstService->process(),
         );
 
@@ -1059,7 +1176,7 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $secondService->process(),
         );
         self::assertCount(0, $requestHistory);
@@ -1185,7 +1302,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $result,
         );
         self::assertCount(3, $requestHistory);
@@ -1294,7 +1411,7 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $service->process(),
         );
         self::assertCount(3, $requestHistory);
@@ -1362,7 +1479,13 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => false, 'failure_count' => 1],
+            [
+                'success' => false,
+                'failure_count' => 1,
+                'failure_details' => [
+                    ['stage' => 'slack_upload_url', 'reason' => 'invalid_auth', 'count' => 1],
+                ],
+            ],
             $service->process(),
         );
     }
@@ -1432,7 +1555,7 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0],
+            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
             $service->process(),
         );
         self::assertCount(0, $requestHistory);
@@ -1556,7 +1679,13 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => false, 'failure_count' => 1],
+            [
+                'success' => false,
+                'failure_count' => 1,
+                'failure_details' => [
+                    ['stage' => 'pdf_generation', 'reason' => 'html_too_large', 'count' => 1],
+                ],
+            ],
             $service->process(),
         );
         // Only message 102's plain-text postCustomMessage() call: the
