@@ -59,6 +59,7 @@
             "@php -l src/Mail/MailRuleRepository.php",
             "@php -l src/Mail/MailSearchService.php",
             "@php -l src/Mail/MimeMessageDecoder.php",
+            "@php -l src/Mail/PdfConversionException.php",
             "@php -l src/Middleware/BearerTokenMiddleware.php",
             "@php -l src/Migration/LegacyDatabaseEnvironmentLoader.php",
             "@php -l src/Migration/LegacyDataFileDecoder.php",

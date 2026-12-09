@@ -78,11 +78,17 @@ PDFには同梱のIPAexゴシックを使用し、本文内のCID画像を埋め
 | `mail_read` | メールの取得・解析 |
 | `slack_display_data`、`slack_display_name` | Slack表示設定の確認・表示名の整形 |
 | `pdf_generation` | PDF生成 |
+| `pdf_font_registration` | PDFの日本語フォント登録 |
+| `pdf_html_load` | DompdfへのHTML読み込み |
+| `pdf_render` | PDFの用紙設定・レンダリング |
+| `pdf_output` | PDFバイナリの生成 |
 | `slack_post` | Slackへのテキスト投稿 |
 | `slack_upload_url`、`slack_file_upload`、`slack_file_share` | Slackのアップロード先取得・PDF送信・共有 |
 | `history_record_slack_post` | Slack投稿済み履歴の保存 |
 | `mail_mark_seen`、`mail_move` | メールの既読化・移動 |
 | `history_mark_completed` | 完了履歴の保存 |
+
+PDF変換で失敗した場合は、同じレスポンスの `failure_details` でPDFの各工程の `stage` と `reason` を確認します。たとえば `pdf_font_registration / font_registration_rejected` はDompdfがフォントを登録できずフォント一覧にも存在しない場合、`pdf_render / parent_table_missing` はセルや行の親テーブルが見つからない場合、`pdf_output / empty_output` は出力が空の場合です。既知の失敗に該当しない例外は `dompdf_exception` や `unexpected_throwable` などの固定コードで確認できます。
 
 Slack APIが`channel_not_found`や`missing_scope`など許可リストにある理由コードを返すと、そのコードを確認できます。許可リストにないエラーには`api_request_failed`、HTTPエラーには理由コードがない場合に`http_429`などの固定形式、応答がない場合には`request_failed`を返します。診断情報に件名、本文、送信者、チャンネルID、認証情報、外部応答や例外の原文は含まれません。 [Slack投稿](https://docs.slack.dev/reference/methods/chat.postMessage/) · [アップロード先取得](https://docs.slack.dev/reference/methods/files.getUploadURLExternal/) · [ファイル共有](https://docs.slack.dev/reference/methods/files.completeUploadExternal/)
 

@@ -142,7 +142,6 @@ final class MailProcessingService
                             'slack_display_name' => 'display_name_format_failed',
                             'pdf_generation' => match ($exceptionMessage) {
                                 'HTML body exceeds the maximum size allowed for PDF conversion.' => 'html_too_large',
-                                'Japanese font registration failed.' => 'font_registration_failed',
                                 default => 'conversion_failed',
                             },
                             'history_read', 'history_record_slack_post', 'history_mark_completed' => match (true) {
@@ -154,6 +153,9 @@ final class MailProcessingService
                         };
                         if ($exception instanceof SlackRequestException) {
                             $stage = $exception->stage ?? $stage;
+                            $reason = $exception->reason;
+                        } elseif ($stage === 'pdf_generation' && $exception instanceof PdfConversionException) {
+                            $stage = $exception->stage;
                             $reason = $exception->reason;
                         }
 

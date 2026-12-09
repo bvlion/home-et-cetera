@@ -6,7 +6,10 @@ namespace Bvlion\CadenceXs\Mail;
 
 use DOMDocument;
 use DOMElement;
+use DOMException;
+use DivisionByZeroError;
 use Dompdf\Dompdf;
+use Dompdf\Exception as DompdfException;
 use Dompdf\Options;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
@@ -14,6 +17,8 @@ use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
 use RuntimeException;
 use Throwable;
+use TypeError;
+use ValueError;
 
 final class HtmlToPdfConverter
 {
@@ -883,18 +888,45 @@ final class HtmlToPdfConverter
 
         $dompdf = new Dompdf($options);
 
+        $stage = 'pdf_font_registration';
         try {
             $this->registerJapaneseFont($dompdf);
+            $stage = 'pdf_html_load';
             $dompdf->loadHtml($html, 'UTF-8');
+            $stage = 'pdf_render';
             $dompdf->setPaper('A4', 'portrait');
             $dompdf->render();
+            $stage = 'pdf_output';
             $pdf = $dompdf->output();
-        } catch (Throwable) {
-            throw new RuntimeException('HTML to PDF conversion failed.');
+        } catch (PdfConversionException $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            $failure = new PdfConversionException('HTML to PDF conversion failed.');
+            $failure->stage = $stage;
+            $failure->reason = match (true) {
+                $exception instanceof DompdfException => match ($exception->getMessage()) {
+                    'Parent table not found for table cell',
+                    'Parent table not found for table row',
+                    'Parent table not found for table row group' => 'parent_table_missing',
+                    'Frame not found in cellmap' => 'table_frame_missing',
+                    'Min/max width is undefined for table rows' => 'table_row_width_undefined',
+                    'Requested HTML document contains no data.' => 'empty_document',
+                    default => 'dompdf_exception',
+                },
+                $exception instanceof DOMException => 'dom_exception',
+                $exception instanceof DivisionByZeroError => 'division_by_zero',
+                $exception instanceof TypeError => 'type_error',
+                $exception instanceof ValueError => 'invalid_value',
+                default => 'unexpected_throwable',
+            };
+            throw $failure;
         }
 
         if (!is_string($pdf) || $pdf === '') {
-            throw new RuntimeException('HTML to PDF conversion failed.');
+            $failure = new PdfConversionException('HTML to PDF conversion failed.');
+            $failure->stage = $stage;
+            $failure->reason = $pdf === '' ? 'empty_output' : 'invalid_output_type';
+            throw $failure;
         }
 
         return $pdf;
@@ -924,7 +956,7 @@ final class HtmlToPdfConverter
     {
         $fontMetrics = $dompdf->getFontMetrics();
 
-        $fontMetrics->registerFont(
+        $isFontRegistered = $fontMetrics->registerFont(
             [
                 'family' => self::FONT_FAMILY,
                 'weight' => 'normal',
@@ -938,9 +970,10 @@ final class HtmlToPdfConverter
             ?? null;
 
         if (!is_string($registeredFontPath)) {
-            throw new RuntimeException(
-                'Japanese font registration failed.',
-            );
+            $failure = new PdfConversionException('HTML to PDF conversion failed.');
+            $failure->stage = 'pdf_font_registration';
+            $failure->reason = $isFontRegistered ? 'font_family_missing' : 'font_registration_rejected';
+            throw $failure;
         }
 
         $aliasedStyles = [

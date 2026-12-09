@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace Bvlion\CadenceXs\Tests;
 
 use Bvlion\CadenceXs\Mail\HtmlToPdfConverter;
+use Bvlion\CadenceXs\Mail\PdfConversionException;
+use DOMException;
+use Dompdf\Dompdf;
+use Dompdf\Exception as DompdfException;
 use FontLib\Font;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ConnectException;
@@ -14,8 +18,11 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Throwable;
 
 final class HtmlToPdfConverterTest extends TestCase
 {
@@ -26,6 +33,64 @@ final class HtmlToPdfConverterTest extends TestCase
         );
 
         self::assertStringStartsWith('%PDF-', $pdf);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testReportsPdfConversionStagesWithoutExposingExceptionDetails(): void
+    {
+        $dompdf = new class {
+            public static array $outcomes;
+
+            public function __call(string $method, array $arguments): mixed
+            {
+                if (array_key_exists($method, self::$outcomes)) {
+                    $outcome = self::$outcomes[$method];
+                    if ($outcome instanceof Throwable) {
+                        throw $outcome;
+                    }
+
+                    return $outcome;
+                }
+
+                return match ($method) {
+                    'getFontMetrics' => $this,
+                    'registerFont' => true,
+                    'getFontFamilies' => ['ipaex gothic' => ['normal' => 'example-font']],
+                    default => null,
+                };
+            }
+        };
+        class_alias($dompdf::class, Dompdf::class);
+
+        $sensitiveText = 'Example mail body https://images.example.test/example.png?token=example-secret';
+        $failures = [
+            [
+                ['registerFont' => false, 'getFontFamilies' => []],
+                'pdf_font_registration',
+                'font_registration_rejected',
+            ],
+            [['getFontFamilies' => []], 'pdf_font_registration', 'font_family_missing'],
+            [['loadHtml' => new DOMException($sensitiveText)], 'pdf_html_load', 'dom_exception'],
+            [['render' => new DompdfException($sensitiveText)], 'pdf_render', 'dompdf_exception'],
+            [['output' => ''], 'pdf_output', 'empty_output'],
+            [['output' => false], 'pdf_output', 'invalid_output_type'],
+            [['output' => new RuntimeException($sensitiveText)], 'pdf_output', 'unexpected_throwable'],
+        ];
+
+        foreach ($failures as [$outcomes, $stage, $reason]) {
+            $dompdf::$outcomes = $outcomes;
+
+            try {
+                (new HtmlToPdfConverter())->convert('<html><body><p>Example body.</p></body></html>');
+                self::fail('PdfConversionException was not thrown.');
+            } catch (PdfConversionException $exception) {
+                self::assertSame($stage, $exception->stage);
+                self::assertSame($reason, $exception->reason);
+                self::assertSame('HTML to PDF conversion failed.', $exception->getMessage());
+                self::assertNull($exception->getPrevious());
+            }
+        }
     }
 
     public function testConvertsNestedTableCellContentAcrossPages(): void

@@ -1561,15 +1561,7 @@ final class MailProcessingServiceTest extends TestCase
         self::assertCount(0, $requestHistory);
     }
 
-    /**
-     * An HTML body far larger than HtmlToPdfConverter::MAX_HTML_BYTES
-     * must fail only that mail (no read/move/completion, no Slack
-     * post attempt) and must not stop the batch: a later, normally
-     * sized mail is still processed. Uses the real
-     * HtmlToPdfConverter so the size check runs exactly as in
-     * production, rather than asserting the interaction with a mock.
-     */
-    public function testOversizedHtmlBodyFailsWithoutMovingAndContinuesProcessing(): void
+    public function testCountsPdfFailuresByStageAndReasonAndContinuesProcessing(): void
     {
         $mailRuleRepository = $this->createStub(MailRuleRepository::class);
         $mailRuleRepository->method('findEnabledRules')->willReturn([
@@ -1592,13 +1584,28 @@ final class MailProcessingServiceTest extends TestCase
                 'subject' => 'Example oversized message.',
             ],
             [
+                'uid' => 103,
+                'sender' => 'example-sender@example.test',
+                'subject' => 'Example message with a table cell outside a table.',
+            ],
+            [
+                'uid' => 104,
+                'sender' => 'example-sender@example.test',
+                'subject' => 'Another example message with a table cell outside a table.',
+            ],
+            [
+                'uid' => 105,
+                'sender' => 'example-sender@example.test',
+                'subject' => 'Example message with a table row displayed as a block.',
+            ],
+            [
                 'uid' => 102,
                 'sender' => 'example-sender@example.test',
                 'subject' => 'Example normal message.',
             ],
         ]);
         $mailbox
-            ->expects(self::exactly(2))
+            ->expects(self::exactly(5))
             ->method('readMessage')
             ->willReturnCallback(
                 function (
@@ -1616,7 +1623,20 @@ final class MailProcessingServiceTest extends TestCase
                         ];
                     }
 
-                    self::assertSame(102, $uid);
+                    if ($uid !== 102) {
+                        $sensitiveText = 'Example body example-sender@example.test example-secret';
+
+                        return [
+                            'subject' => 'Example confidential subject.',
+                            'body' => $sensitiveText,
+                            'html_body' => match ($uid) {
+                                103, 104 => '<p style="display:table-cell">' . $sensitiveText . '</p>',
+                                105 => '<table><tr style="display:block"><td>'
+                                    . $sensitiveText . '</td></tr></table>',
+                            },
+                            'received_at' => $this->exampleReceivedAt(),
+                        ];
+                    }
 
                     return [
                         'subject' => 'Example normal subject.',
@@ -1639,7 +1659,7 @@ final class MailProcessingServiceTest extends TestCase
             MailProcessingHistoryRepository::class,
         );
         $historyRepository
-            ->expects(self::exactly(2))
+            ->expects(self::exactly(5))
             ->method('find')
             ->willReturn(null);
         $historyRepository
@@ -1678,18 +1698,23 @@ final class MailProcessingServiceTest extends TestCase
             'example-mailbox',
         );
 
+        $result = $service->process();
         self::assertSame(
             [
                 'success' => false,
-                'failure_count' => 1,
+                'failure_count' => 4,
                 'failure_details' => [
                     ['stage' => 'pdf_generation', 'reason' => 'html_too_large', 'count' => 1],
+                    ['stage' => 'pdf_render', 'reason' => 'parent_table_missing', 'count' => 2],
+                    ['stage' => 'pdf_render', 'reason' => 'table_frame_missing', 'count' => 1],
                 ],
             ],
-            $service->process(),
+            $result,
         );
-        // Only message 102's plain-text postCustomMessage() call: the
-        // oversized message 101 never reaches Slack at all.
+        self::assertSame(
+            $result['failure_count'],
+            array_sum(array_column($result['failure_details'], 'count')),
+        );
         self::assertCount(1, $requestHistory);
         self::assertStringContainsString(
             'Example normal subject.',
