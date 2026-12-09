@@ -224,7 +224,7 @@ final class SlackClientTest extends TestCase
                 json_encode(
                     [
                         'ok' => false,
-                        'error' => 'channel_not_found',
+                        'error' => 'restricted_action_read_only_channel',
                     ],
                     JSON_THROW_ON_ERROR,
                 ),
@@ -235,15 +235,18 @@ final class SlackClientTest extends TestCase
             'xoxb-example-bot-token',
         );
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Slack API request failed.');
-
-        $slackClient->postCustomMessage(
-            'C0000000000',
-            'Example notification.',
-            'Example Forwarder',
-            'https://example.test/icon.png',
-        );
+        try {
+            $slackClient->postCustomMessage(
+                'C0000000000',
+                'Example notification.',
+                'Example Forwarder',
+                'https://example.test/icon.png',
+            );
+            self::fail('Slackリクエストが失敗しませんでした。');
+        } catch (SlackRequestException $exception) {
+            self::assertSame('Slack API request failed.', $exception->getMessage());
+            self::assertSame('restricted_action_read_only_channel', $exception->reason);
+        }
     }
 
     public function testPostPdfFileUploadsInThreeStepsAndReturnsFileId(): void
@@ -440,12 +443,12 @@ final class SlackClientTest extends TestCase
             ),
             new Response(200, [], 'OK - 8'),
             new Response(
-                429,
+                403,
                 [],
                 json_encode(
                     [
                         'ok' => false,
-                        'error' => 'ratelimited',
+                        'error' => 'slack_connect_file_upload_sharing_blocked',
                         'warning' => 'Example private response detail.',
                     ],
                     JSON_THROW_ON_ERROR,
@@ -470,7 +473,7 @@ final class SlackClientTest extends TestCase
         } catch (SlackRequestException $exception) {
             self::assertSame('Slack file share failed.', $exception->getMessage());
             self::assertSame('slack_file_share', $exception->stage);
-            self::assertSame('ratelimited', $exception->reason);
+            self::assertSame('slack_connect_file_upload_sharing_blocked', $exception->reason);
             self::assertNull($exception->getPrevious());
         }
     }
@@ -482,7 +485,7 @@ final class SlackClientTest extends TestCase
                 200,
                 [],
                 json_encode(
-                    ['ok' => false, 'error' => 'invalid_auth'],
+                    ['ok' => false, 'error' => 'file_upload_size_restricted'],
                     JSON_THROW_ON_ERROR,
                 ),
             ),
@@ -511,7 +514,7 @@ final class SlackClientTest extends TestCase
                 $exception->getMessage(),
             );
             self::assertSame('slack_upload_url', $exception->stage);
-            self::assertSame('invalid_auth', $exception->reason);
+            self::assertSame('file_upload_size_restricted', $exception->reason);
         }
 
         self::assertCount(1, $requestHistory);
