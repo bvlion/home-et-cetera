@@ -68,6 +68,7 @@
             "@php -l src/Migration/LegacyMailApiDisplayBackfiller.php",
             "@php -l src/Slack/SlackConnectivityCheckCommand.php",
             "@php -l src/Slack/SlackClient.php",
+            "@php -l src/Slack/SlackRequestException.php",
             "@php -l tests/BearerTokenMiddlewareTest.php",
             "@php -l tests/ConfigurationTest.php",
             "@php -l tests/DatabaseConnectionTest.php",

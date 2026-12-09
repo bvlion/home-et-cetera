@@ -6,9 +6,10 @@ namespace Bvlion\CadenceXs\Slack;
 
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Exception\RequestException;
 use JsonException;
 use Psr\Http\Message\ResponseInterface;
-use RuntimeException;
+use Throwable;
 
 final class SlackClient
 {
@@ -18,6 +19,39 @@ final class SlackClient
     private const COMPLETE_UPLOAD_ENDPOINT
         = 'https://slack.com/api/files.completeUploadExternal';
     private const TIMEOUT_SECONDS = 10.0;
+    private const SAFE_API_ERRORS = [
+        'access_denied',
+        'account_inactive',
+        'blocked_file_type',
+        'channel_not_found',
+        'fatal_error',
+        'file_not_found',
+        'file_type_not_allowed',
+        'file_update_failed',
+        'file_uploads_except_images_disabled',
+        'internal_error',
+        'invalid_arguments',
+        'invalid_auth',
+        'invalid_channel',
+        'is_archived',
+        'message_limit_exceeded',
+        'missing_argument',
+        'missing_scope',
+        'msg_too_long',
+        'no_permission',
+        'no_text',
+        'not_allowed_token_type',
+        'not_authed',
+        'not_in_channel',
+        'rate_limited',
+        'ratelimited',
+        'request_timeout',
+        'restricted_action',
+        'service_unavailable',
+        'storage_limit_reached',
+        'token_expired',
+        'token_revoked',
+    ];
 
     public function __construct(
         private ClientInterface $httpClient,
@@ -69,20 +103,32 @@ final class SlackClient
         string $username,
         string $iconUrl,
     ): string {
-        [$uploadUrl, $fileId] = $this->requestUploadUrl(
-            $filename,
-            strlen($pdfContent),
-        );
-        $this->uploadFileContent($uploadUrl, $pdfContent);
+        $stage = 'slack_upload_url';
 
-        return $this->completeUpload(
-            $fileId,
-            $filename,
-            $channelId,
-            $introductionComment,
-            $username,
-            $iconUrl,
-        );
+        try {
+            [$uploadUrl, $fileId] = $this->requestUploadUrl(
+                $filename,
+                strlen($pdfContent),
+            );
+
+            $stage = 'slack_file_upload';
+            $this->uploadFileContent($uploadUrl, $pdfContent);
+
+            $stage = 'slack_file_share';
+
+            return $this->completeUpload(
+                $fileId,
+                $filename,
+                $channelId,
+                $introductionComment,
+                $username,
+                $iconUrl,
+            );
+        } catch (SlackRequestException $exception) {
+            $exception->stage = $stage;
+
+            throw $exception;
+        }
     }
 
     /**
@@ -109,11 +155,11 @@ final class SlackClient
                     'timeout' => self::TIMEOUT_SECONDS,
                 ],
             );
-        } catch (GuzzleException) {
-            throw new RuntimeException('Slack file upload request failed.');
+        } catch (GuzzleException $exception) {
+            $response = $exception;
         }
 
-        $payload = $this->decodeSuccessfulResponse($response);
+        $payload = $this->decodeSuccessfulResponse($response, 'Slack file upload request failed.');
         $uploadUrl = $payload['upload_url'] ?? null;
         $fileId = $payload['file_id'] ?? null;
 
@@ -123,7 +169,7 @@ final class SlackClient
             || !is_string($fileId)
             || $fileId === ''
         ) {
-            throw new RuntimeException('Slack API response was invalid.');
+            throw new SlackRequestException('Slack API response was invalid.');
         }
 
         return [$uploadUrl, $fileId];
@@ -133,6 +179,8 @@ final class SlackClient
         string $uploadUrl,
         string $pdfContent,
     ): void {
+        $hasRequestFailed = false;
+
         try {
             $response = $this->httpClient->request(
                 'POST',
@@ -146,14 +194,20 @@ final class SlackClient
                     'timeout' => self::TIMEOUT_SECONDS,
                 ],
             );
-        } catch (GuzzleException) {
-            throw new RuntimeException('Slack file upload failed.');
+        } catch (GuzzleException $exception) {
+            $hasRequestFailed = true;
+            $response = $exception instanceof RequestException
+                ? $exception->getResponse()
+                : null;
         }
 
-        $statusCode = $response->getStatusCode();
+        $statusCode = $response?->getStatusCode();
 
-        if ($statusCode < 200 || $statusCode >= 300) {
-            throw new RuntimeException('Slack file upload failed.');
+        if ($hasRequestFailed || $statusCode < 200 || $statusCode >= 300) {
+            $failure = new SlackRequestException('Slack file upload failed.');
+            $failure->reason = $statusCode === null ? 'request_failed' : 'http_' . $statusCode;
+
+            throw $failure;
         }
     }
 
@@ -171,7 +225,10 @@ final class SlackClient
                 JSON_THROW_ON_ERROR,
             );
         } catch (JsonException) {
-            throw new RuntimeException('Slack file share failed.');
+            $failure = new SlackRequestException('Slack file share failed.');
+            $failure->reason = 'request_encoding_failed';
+
+            throw $failure;
         }
 
         try {
@@ -202,16 +259,16 @@ final class SlackClient
                     'timeout' => self::TIMEOUT_SECONDS,
                 ],
             );
-        } catch (GuzzleException) {
-            throw new RuntimeException('Slack file share failed.');
+        } catch (GuzzleException $exception) {
+            $response = $exception;
         }
 
-        $payload = $this->decodeSuccessfulResponse($response);
+        $payload = $this->decodeSuccessfulResponse($response, 'Slack file share failed.');
         $files = $payload['files'] ?? null;
         $sharedFileId = is_array($files) ? ($files[0]['id'] ?? null) : null;
 
         if (!is_string($sharedFileId) || $sharedFileId === '') {
-            throw new RuntimeException('Slack API response was invalid.');
+            throw new SlackRequestException('Slack API response was invalid.');
         }
 
         return $sharedFileId;
@@ -235,15 +292,15 @@ final class SlackClient
                     'timeout' => self::TIMEOUT_SECONDS,
                 ],
             );
-        } catch (GuzzleException) {
-            throw new RuntimeException('Slack request failed.');
+        } catch (GuzzleException $exception) {
+            $response = $exception;
         }
 
-        $responsePayload = $this->decodeSuccessfulResponse($response);
+        $responsePayload = $this->decodeSuccessfulResponse($response, 'Slack request failed.');
         $timestamp = $responsePayload['ts'] ?? null;
 
         if (!is_string($timestamp) || $timestamp === '') {
-            throw new RuntimeException('Slack API response was invalid.');
+            throw new SlackRequestException('Slack API response was invalid.');
         }
 
         return $timestamp;
@@ -253,23 +310,52 @@ final class SlackClient
      * @return array<string, mixed>
      */
     private function decodeSuccessfulResponse(
-        ResponseInterface $response,
+        ResponseInterface|GuzzleException $response,
+        string $requestFailureMessage,
     ): array {
+        $hasRequestFailed = $response instanceof GuzzleException;
+        if ($hasRequestFailed) {
+            $response = $response instanceof RequestException ? $response->getResponse() : null;
+        }
+
+        $responsePayload = null;
+
         try {
-            $responsePayload = json_decode(
-                (string) $response->getBody(),
-                true,
-                flags: JSON_THROW_ON_ERROR,
-            );
-        } catch (JsonException) {
-            throw new RuntimeException('Slack API response was invalid.');
+            if ($response !== null) {
+                $responsePayload = json_decode(
+                    (string) $response->getBody(),
+                    true,
+                    flags: JSON_THROW_ON_ERROR,
+                );
+            }
+        } catch (Throwable $exception) {
+            if (!$hasRequestFailed) {
+                if (!$exception instanceof JsonException) {
+                    throw $exception;
+                }
+
+                throw new SlackRequestException('Slack API response was invalid.');
+            }
         }
 
         if (
-            !is_array($responsePayload)
+            $hasRequestFailed
+            || !is_array($responsePayload)
             || ($responsePayload['ok'] ?? false) !== true
         ) {
-            throw new RuntimeException('Slack API request failed.');
+            $failure = new SlackRequestException(
+                $hasRequestFailed ? $requestFailureMessage : 'Slack API request failed.',
+            );
+            $apiError = $responsePayload['error'] ?? null;
+            $statusCode = $response?->getStatusCode();
+            $failure->reason = match (true) {
+                in_array($apiError, self::SAFE_API_ERRORS, true) => $apiError,
+                $statusCode === null => 'request_failed',
+                $hasRequestFailed => 'http_' . $statusCode,
+                default => 'api_request_failed',
+            };
+
+            throw $failure;
         }
 
         return $responsePayload;

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bvlion\CadenceXs\Tests;
 
 use Bvlion\CadenceXs\Slack\SlackClient;
+use Bvlion\CadenceXs\Slack\SlackRequestException;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Handler\MockHandler;
@@ -97,11 +98,12 @@ final class SlackClientTest extends TestCase
                 'Example notification.',
             );
             self::fail('Slackリクエストが失敗しませんでした。');
-        } catch (RuntimeException $exception) {
+        } catch (SlackRequestException $exception) {
             self::assertSame(
                 'Slack request failed.',
                 $exception->getMessage(),
             );
+            self::assertSame('request_failed', $exception->reason);
             self::assertNull($exception->getPrevious());
             self::assertStringNotContainsString(
                 'xoxb-example-bot-token',
@@ -126,13 +128,13 @@ final class SlackClientTest extends TestCase
             'xoxb-example-bot-token',
         );
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Slack request failed.');
-
-        $slackClient->postMessage(
-            'C0000000000',
-            'Example notification.',
-        );
+        try {
+            $slackClient->postMessage('C0000000000', 'Example notification.');
+            self::fail('Slackリクエストが失敗しませんでした。');
+        } catch (SlackRequestException $exception) {
+            self::assertSame('Slack request failed.', $exception->getMessage());
+            self::assertSame('http_500', $exception->reason);
+        }
     }
 
     public function testSlackApiErrorIsHandled(): void
@@ -398,11 +400,13 @@ final class SlackClientTest extends TestCase
                 'https://example.test/icon.png',
             );
             self::fail('RuntimeException was not thrown.');
-        } catch (RuntimeException $exception) {
+        } catch (SlackRequestException $exception) {
             self::assertSame(
                 'Slack file upload failed.',
                 $exception->getMessage(),
             );
+            self::assertSame('slack_file_upload', $exception->stage);
+            self::assertSame('http_500', $exception->reason);
             self::assertStringNotContainsString(
                 'xoxb-example-bot-token',
                 $exception->getMessage(),
@@ -436,33 +440,39 @@ final class SlackClientTest extends TestCase
             ),
             new Response(200, [], 'OK - 8'),
             new Response(
-                200,
+                429,
                 [],
                 json_encode(
                     [
                         'ok' => false,
-                        'error' => 'channel_not_found',
+                        'error' => 'ratelimited',
+                        'warning' => 'Example private response detail.',
                     ],
                     JSON_THROW_ON_ERROR,
                 ),
             ),
         ]);
         $slackClient = new SlackClient(
-            new Client(['handler' => $mockHandler]),
+            new Client(['handler' => HandlerStack::create($mockHandler)]),
             'xoxb-example-bot-token',
         );
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Slack API request failed.');
-
-        $slackClient->postPdfFile(
-            'C0000000000',
-            'mail.pdf',
-            'example-pdf',
-            '件名：Example subject.',
-            'Example Forwarder',
-            'https://example.test/icon.png',
-        );
+        try {
+            $slackClient->postPdfFile(
+                'C0000000000',
+                'mail.pdf',
+                'example-pdf',
+                '件名：Example subject.',
+                'Example Forwarder',
+                'https://example.test/icon.png',
+            );
+            self::fail('Slackファイル共有が失敗しませんでした。');
+        } catch (SlackRequestException $exception) {
+            self::assertSame('Slack file share failed.', $exception->getMessage());
+            self::assertSame('slack_file_share', $exception->stage);
+            self::assertSame('ratelimited', $exception->reason);
+            self::assertNull($exception->getPrevious());
+        }
     }
 
     public function testPostPdfFileRequestUploadUrlFailureDoesNotUpload(): void
@@ -495,11 +505,13 @@ final class SlackClientTest extends TestCase
                 'https://example.test/icon.png',
             );
             self::fail('RuntimeException was not thrown.');
-        } catch (RuntimeException $exception) {
+        } catch (SlackRequestException $exception) {
             self::assertSame(
                 'Slack API request failed.',
                 $exception->getMessage(),
             );
+            self::assertSame('slack_upload_url', $exception->stage);
+            self::assertSame('invalid_auth', $exception->reason);
         }
 
         self::assertCount(1, $requestHistory);

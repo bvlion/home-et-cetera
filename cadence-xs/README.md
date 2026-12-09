@@ -59,14 +59,36 @@ Slack投稿に成功してから、メールを既読にして移動します。
 
 PDFには同梱のIPAexゴシックを使用し、本文内のCID画像を埋め込みます。HTMLの上限は5,000,000バイトで、超過したメールは失敗として扱います。外部画像の取得は公開IPアドレスのHTTP(S)に限り、リダイレクトは最大3回で、各接続先を検証します。画像ごとの接続タイムアウトは3秒、取得全体は10秒です。取得対象はGIF・JPEG・PNG・WebPで、1枚2,000,000バイト、メール全体4,000,000バイトが上限です。取得できない画像があってもPDFの生成を継続します。
 
-処理結果はHTTP 200のJSONで返します。失敗したメールがある場合は`success`が`false`となり、`failure_count`に件数を返します。
+処理結果はHTTP 200のJSONで返します。失敗したメールがある場合は`success`が`false`となり、`failure_count`に件数を返します。定期実行側で同じリクエストのレスポンス本文を確認すると、`failure_details`から失敗箇所（`stage`）と理由（`reason`）ごとの`count`を確認できます。`count`の合計は`failure_count`と一致し、失敗がなければ`failure_details`は空配列になります。
 
 ```json
 {
-  "success": true,
-  "failure_count": 0
+  "success": false,
+  "failure_count": 3,
+  "failure_details": [
+    {"stage": "mail_read", "reason": "body_fetch_failed", "count": 1},
+    {"stage": "slack_post", "reason": "channel_not_found", "count": 2}
+  ]
 }
 ```
+
+| `stage` | 失敗箇所 |
+| --- | --- |
+| `history_read` | 処理履歴の取得 |
+| `mail_read` | メールの取得・解析 |
+| `slack_display_data`、`slack_display_name` | Slack表示設定の確認・表示名の整形 |
+| `pdf_generation` | PDF生成 |
+| `slack_post` | Slackへのテキスト投稿 |
+| `slack_upload_url`、`slack_file_upload`、`slack_file_share` | Slackのアップロード先取得・PDF送信・共有 |
+| `history_record_slack_post` | Slack投稿済み履歴の保存 |
+| `mail_mark_seen`、`mail_move` | メールの既読化・移動 |
+| `history_mark_completed` | 完了履歴の保存 |
+
+Slack APIが`channel_not_found`や`missing_scope`など許可リストにある理由コードを返すと、そのコードを確認できます。許可リストにないエラーには`api_request_failed`、HTTPエラーには理由コードがない場合に`http_429`などの固定形式、応答がない場合には`request_failed`を返します。診断情報に件名、本文、送信者、チャンネルID、認証情報、外部応答や例外の原文は含まれません。 [Slack投稿](https://docs.slack.dev/reference/methods/chat.postMessage/) · [アップロード先取得](https://docs.slack.dev/reference/methods/files.getUploadURLExternal/) · [ファイル共有](https://docs.slack.dev/reference/methods/files.completeUploadExternal/)
+
+HTTP 500の場合は、該当時刻のPHPエラーログで`cadence-xs mail processing failed at`を検索します。その直後に`rule_read`（ルールの取得）、`mailbox_connect`（IMAP接続）、`mailbox_reference`（メールボックスの参照）、`mail_search`（メール一覧の取得）などの失敗箇所が記録されます。
+
+画像の取得などに失敗してPDFの生成を継続した場合は、PHPエラーログの`pdf_image_failed`で理由コードを確認できます。
 
 ### 記念日通知
 
@@ -194,7 +216,7 @@ bin/check-deploy-connectivity.sh 'https://<domain>'
 
 Dockerで外部サービスを確認する場合は、上記の`/usr/bin/php8.5`を`docker compose run --rm --no-deps app php`に置き換えます。
 
-認証ヘッダーの転送を手動で確認する場合は、対象処理が通知やメール移動を起こさない状態で、正しいBearer Tokenを付与してAPIを呼び出します。該当する記念日がない場合はHTTP 204、有効なメール処理ルールがない場合はHTTP 200と`{"success":true,"failure_count":0}`が返ります。
+認証ヘッダーの転送を手動で確認する場合は、対象処理が通知やメール移動を起こさない状態で、正しいBearer Tokenを付与してAPIを呼び出します。該当する記念日がない場合はHTTP 204、有効なメール処理ルールがない場合はHTTP 200と`{"success":true,"failure_count":0,"failure_details":[]}`が返ります。
 
 ### 運用時の確認
 

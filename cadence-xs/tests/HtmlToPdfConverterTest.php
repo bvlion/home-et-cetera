@@ -924,7 +924,7 @@ PHP,
         );
     }
 
-    public function testLogsOnlySourceAndFailureReasonForFailedHttpImage(): void
+    public function testLogsReasonWithoutSourceForFailedHttpImage(): void
     {
         $logPath = tempnam(sys_get_temp_dir(), 'cadence-xs-image-failure-log-');
         self::assertIsString($logPath);
@@ -934,7 +934,7 @@ PHP,
             ini_set('error_log', $logPath);
 
             (new HtmlToPdfConverter())->convert(
-                '<html><body><img src="https://images.example.test/missing.png">'
+                '<html><body><img src="https://images.example.test/missing.png?token=example-private-token">'
                     . '</body></html>',
                 [],
                 new Client([
@@ -951,10 +951,9 @@ PHP,
                 '"event":"pdf_image_failed"',
                 $logContent,
             );
-            self::assertStringContainsString(
-                '"src":"https://images.example.test/missing.png"',
-                $logContent,
-            );
+            self::assertStringNotContainsString('"src"', $logContent);
+            self::assertStringNotContainsString('images.example.test', $logContent);
+            self::assertStringNotContainsString('example-private-token', $logContent);
             self::assertStringContainsString(
                 '"failure_reason":"http_status"',
                 $logContent,
