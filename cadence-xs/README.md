@@ -74,11 +74,13 @@ PDFには同梱のIPAexゴシックを使用し、本文内のCID画像を埋め
 
 ### ETC利用明細通知
 
-定期実行にはholidays-webhook-serverの時間トリガーを使用し、日本時間の毎時11分に`POST /api/etc/notify`を呼び出す構成とします。ETCのCSVからSHA-256で新着を判定し、明細を1件のSlack投稿にまとめます。
+定期実行はholidays-webhook-serverの時間トリガーから日本時間の毎時11分に`POST /api/etc/notify`を呼び出す構成です。Shift_JISのCSVは、所定の見出しと明細行の15列を検証します。空欄と引用符付き空文字は欠損として扱い、出口の日付と時刻は必須です。固定書式の明細を組み立て、Slack投稿とSHA-256の計算に使います。
 
-通常実行と`--check`には、差分判定の基準となる利用明細ハッシュが`etc_notification_history`に保存されている必要があります。履歴が空の場合や、最新のハッシュが小文字の16進数64桁でない場合は、CSV取得前に処理が失敗します。通常実行では、最新の保存済みハッシュに一致する明細がCSVの取得範囲にない場合、その範囲全体が通知対象です。
+通常実行と`--check`には、`etc_notification_history`に保存済みのハッシュが必要です。履歴が空か、最新ハッシュが小文字の16進数64桁でなければ、CSV取得前に処理が失敗します。
 
-Slackの成功応答後に、ハッシュごとの最新通知日時を`etc_notification_history`に保存します。取得・解析や通知成功後の履歴保存に失敗した場合は、設定済みのエラー通知先へ通知します。APIは正常時にHTTP 200、失敗時にHTTP 500を返します。応答の`failure_reason`には処理の失敗理由、`notification_error`にはエラー通知自体の失敗理由を含めます。Slackの受領が不明な場合や、受領後にハッシュを保存できなかった場合は、次回に同じ明細が通知されることがあります。
+通常実行ではCSVを逆順に読み、最新ハッシュと一致する手前までを新着とします。一致する明細がなければ、取得範囲全体が通知対象です。新着があれば1件にまとめて投稿し、Slackの成功応答を確認してからハッシュと通知日時を保存します。Slackの受領が不明な場合や履歴の保存に失敗した場合は、次回に同じ明細が通知されることがあります。
+
+通常実行でCSVの取得・解析、新着投稿、DB処理に失敗した場合は、設定済みのエラー通知先への投稿を試行します。APIは成功時にHTTP 200、失敗時にHTTP 500を返します。`failure_reason`は処理の失敗理由、`notification_error`はエラー通知自体の失敗理由です。
 
 通常実行と確認モードの結果は`etc_execution_log`に記録します。項目はUTCの開始日時、CSV取得・解析の成否、終了コード、機密情報を除いた失敗理由、所要時間です。90日を過ぎた実行ログは次の実行時に削除し、ハッシュ履歴は保持します。
 
@@ -90,11 +92,8 @@ Slackの成功応答後に、ハッシュごとの最新通知日時を`etc_noti
 | `ETC_SLACK_USERNAME` | Slackの表示名 |
 | `ETC_SLACK_SUCCESS_CHANNEL_ID`、`ETC_SLACK_ERROR_CHANNEL_ID` | 新着・エラーの通知先チャンネルID |
 | `ETC_SLACK_SUCCESS_ICON_URL`、`ETC_SLACK_ERROR_ICON_URL` | 新着・エラーのアイコンURL |
-| `ETC_DETAIL_TEMPLATE` | 1明細の書式。`{entry}`、`{exit}`、`{amount}`を各1回含める |
 | `ETC_SLACK_SUCCESS_TEMPLATE` | 新着通知の書式。`{details}`を1回含める |
 | `ETC_SLACK_ERROR_TEMPLATE` | エラー通知の書式。`{reason}`を1回含める |
-
-`ETC_DETAIL_TEMPLATE`のラベル、空白、末尾の改行はハッシュの計算に使います。現在の通知と同じ書式を設定してください。`.env`の二重引用符内では`\n`で改行を指定できます。
 
 ## ローカル開発
 

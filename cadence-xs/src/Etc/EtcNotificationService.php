@@ -27,18 +27,8 @@ final class EtcNotificationService
     {
         $startedAt = new DateTimeImmutable('now', new DateTimeZone('UTC'));
         $startedNanoseconds = hrtime(true);
-        try {
-            $repository = new EtcNotificationRepository($this->connectionFactory->create());
-        } catch (Throwable) {
-            return [
-                'success' => false,
-                'failure_reason' => 'データベースに接続できませんでした。',
-                'notification_error' => null,
-            ];
-        }
-
+        $repository = null;
         $failureReason = null;
-        $notificationError = null;
         $hasAcquiredCsv = false;
         $hasSlackUsername = $this->settings['ETC_SLACK_USERNAME'] !== '';
         $isSuccessNotificationConfigured = $hasSlackUsername
@@ -50,17 +40,20 @@ final class EtcNotificationService
             && $this->settings['ETC_SLACK_ERROR_ICON_URL'] !== ''
             && substr_count($this->settings['ETC_SLACK_ERROR_TEMPLATE'], '{reason}') === 1;
 
-        $stage = 'execution_log';
+        $stage = 'database_connection';
         try {
+            $repository = new EtcNotificationRepository($this->connectionFactory->create());
+
+            $stage = 'execution_log';
             $repository->deleteExpiredExecutions();
 
             $stage = 'history_read';
-            $beforeHash = $repository->findLatestHash();
-            if ($beforeHash === null) {
-                throw new UnexpectedValueException('移行元の利用明細ハッシュが登録されていません。');
+            $savedHash = $repository->findLatestHash();
+            if ($savedHash === null) {
+                throw new UnexpectedValueException('利用明細ハッシュが登録されていません。');
             }
 
-            if (preg_match('/\A[0-9a-f]{64}\z/', $beforeHash) !== 1) {
+            if (preg_match('/\A[0-9a-f]{64}\z/', $savedHash) !== 1) {
                 throw new UnexpectedValueException('保存済みの利用明細ハッシュの書式が正しくありません。');
             }
 
@@ -77,15 +70,7 @@ final class EtcNotificationService
             $hasAcquiredCsv = true;
 
             $stage = 'difference';
-            $detailTemplate = $this->settings['ETC_DETAIL_TEMPLATE'];
-            if (
-                substr_count($detailTemplate, '{entry}') !== 1
-                || substr_count($detailTemplate, '{exit}') !== 1
-                || substr_count($detailTemplate, '{amount}') !== 1
-            ) {
-                throw new UnexpectedValueException('明細の通知書式を確認できませんでした。');
-            }
-            $difference = EtcUsageDetails::difference($rows, $beforeHash, $detailTemplate);
+            $difference = EtcUsageDetails::difference($rows, $savedHash);
             if ($shouldCheck && !$difference['hasStateMatch']) {
                 throw new UnexpectedValueException('取得範囲に保存済みハッシュと一致する明細がありません。');
             }
@@ -111,6 +96,7 @@ final class EtcNotificationService
             $failureReason = $stage . ' ' . $exception->getMessage();
         } catch (Throwable) {
             $failureReason = match ($stage) {
+                'database_connection' => 'データベースに接続できませんでした。',
                 'execution_log' => '期限切れの実行ログを削除できませんでした。',
                 'history_read' => '利用明細ハッシュを読み込めませんでした。',
                 'slack' => 'Slack通知の成功を確認できませんでした。',
@@ -119,38 +105,28 @@ final class EtcNotificationService
             };
         }
 
-        if (
-            !$shouldCheck
-            && $failureReason !== null
-            && in_array($stage, ['history_read', 'ETC', 'csv_parse', 'difference', 'history_write'], true)
-        ) {
-            try {
-                if ($isErrorNotificationConfigured) {
-                    $this->slackClient->postCustomMessage(
-                        $this->settings['ETC_SLACK_ERROR_CHANNEL_ID'],
-                        strtr($this->settings['ETC_SLACK_ERROR_TEMPLATE'], ['{reason}' => $failureReason]),
-                        $this->settings['ETC_SLACK_USERNAME'],
-                        $this->settings['ETC_SLACK_ERROR_ICON_URL'],
-                    );
-                } else {
-                    $notificationError = 'Slackエラー通知の設定を確認できませんでした。';
-                }
-            } catch (Throwable) {
-                $notificationError = 'Slackエラー通知の成功を確認できませんでした。';
-            }
-        }
+        $notificationError = !$shouldCheck && $failureReason !== null
+            ? $this->notifyError($failureReason, $isErrorNotificationConfigured)
+            : null;
 
-        try {
-            $repository->recordExecution(
-                $startedAt,
-                $shouldCheck,
-                $hasAcquiredCsv,
-                $failureReason,
-                $notificationError,
-                intdiv(hrtime(true) - $startedNanoseconds, 1_000_000),
-            );
-        } catch (Throwable) {
-            $failureReason ??= '実行ログを完了できませんでした。';
+        if ($repository !== null) {
+            try {
+                $repository->recordExecution(
+                    $startedAt,
+                    $shouldCheck,
+                    $hasAcquiredCsv,
+                    $failureReason,
+                    $notificationError,
+                    intdiv(hrtime(true) - $startedNanoseconds, 1_000_000),
+                );
+            } catch (Throwable) {
+                $logFailureReason = '実行ログを完了できませんでした。';
+                $failureReason ??= $logFailureReason;
+                if (!$shouldCheck) {
+                    $notificationError = $this->notifyError($logFailureReason, $isErrorNotificationConfigured)
+                        ?? $notificationError;
+                }
+            }
         }
 
         return [
@@ -158,5 +134,25 @@ final class EtcNotificationService
             'failure_reason' => $failureReason,
             'notification_error' => $notificationError,
         ];
+    }
+
+    private function notifyError(string $reason, bool $isErrorNotificationConfigured): ?string
+    {
+        if (!$isErrorNotificationConfigured) {
+            return 'Slackエラー通知の設定を確認できませんでした。';
+        }
+
+        try {
+            $this->slackClient->postCustomMessage(
+                $this->settings['ETC_SLACK_ERROR_CHANNEL_ID'],
+                strtr($this->settings['ETC_SLACK_ERROR_TEMPLATE'], ['{reason}' => $reason]),
+                $this->settings['ETC_SLACK_USERNAME'],
+                $this->settings['ETC_SLACK_ERROR_ICON_URL'],
+            );
+        } catch (Throwable) {
+            return 'Slackエラー通知の成功を確認できませんでした。';
+        }
+
+        return null;
     }
 }
