@@ -195,12 +195,8 @@ final class MailProcessingService
     }
 
     /**
-     * Reproduces BvlionBatch4's Mail#getSlackUserName(): the display
-     * name is the plain user_name when prefix_format is empty, or
-     * user_name with the mail's received date appended (formatted per
-     * prefix_format) otherwise. As in the old implementation, when the
-     * received date cannot be determined this silently falls back to
-     * the plain user_name instead of failing the mail.
+     * BvlionBatch4の Mail#getSlackUserName() と同じ表示名を再現する。
+     * prefix_format が空の場合や受信日時が不明な場合は、通知を続けて user_name だけを使う。
      */
     private function buildSlackDisplayName(
         string $userName,

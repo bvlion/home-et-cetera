@@ -12,9 +12,8 @@ use stdClass;
 final class LegacyDataFileDecoder
 {
     /**
-     * Decodes JSON content that is expected to be a list of objects
-     * (e.g. dating.json, mail_api.json). Never throws on malformed
-     * input; structural problems are reported as errors instead.
+     * dating.json や mail_api.json のようなオブジェクトの配列を受け付ける。
+     * 不正な入力は例外を投げず、検証エラーとして返す。
      *
      * @return array{errors: list<string>, rows: list<array<string, mixed>>}
      */
@@ -58,13 +57,9 @@ final class LegacyDataFileDecoder
     }
 
     /**
-     * Decodes JSON content that is expected to be a single object
-     * (e.g. migration-settings.json, channel_map.json). Never throws
-     * on malformed input; structural problems are reported as errors
-     * instead. Decoding without assoc mode first keeps JSON objects
-     * (stdClass) and JSON arrays (PHP array) distinguishable, so an
-     * empty array `[]` is rejected while an empty object `{}` is
-     * accepted.
+     * migration-settings.json や channel_map.json のような単一のオブジェクトを受け付ける。
+     * 空のオブジェクト {} と空の配列 [] を区別するため、最初は連想配列に変換せずにデコードする。
+     * 不正な入力は例外を投げず、検証エラーとして返す。
      *
      * @return array{errors: list<string>, data: array<string, mixed>}
      */

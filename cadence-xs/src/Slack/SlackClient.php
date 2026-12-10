@@ -34,8 +34,7 @@ final class SlackClient
     }
 
     /**
-     * Same as postMessage(), but overrides the Bot's display name and
-     * icon for this single post via chat:write.customize.
+     * chat:write.customize を使い、この投稿に限ってBotの表示名とアイコンを差し替える。
      */
     public function postCustomMessage(
         string $channelId,
@@ -52,14 +51,8 @@ final class SlackClient
     }
 
     /**
-     * Uploads a PDF via Slack's current three-step file upload flow
-     * (files.getUploadURLExternal, an upload POST, then
-     * files.completeUploadExternal) and shares it to the channel with
-     * the customized display identity. Unlike postMessage()/
-     * postCustomMessage(), the response to this flow never contains a
-     * message timestamp, so the returned value is the Slack file ID,
-     * which the caller can use in its place to prevent double
-     * posting.
+     * files.getUploadURLExternal、アップロードのPOST、files.completeUploadExternal の順でPDFを共有する。
+     * このフローの応答にはメッセージのタイムスタンプがないため、重複投稿の防止に使えるファイルIDを返す。
      */
     public function postPdfFile(
         string $channelId,

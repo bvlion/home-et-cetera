@@ -575,11 +575,8 @@ final class MimeMessageDecoderTest extends TestCase
     }
 
     /**
-     * Per RFC 3501, body-fld-octets (surfaced by PHP as $part->bytes)
-     * is a mandatory field for every text/* part, so a missing value
-     * indicates a non-compliant response rather than a legitimately
-     * size-less part. This must not be treated as "no known size,
-     * fetch anyway".
+     * RFC 3501では text/* パートのサイズ（body-fld-octets）は必須。
+     * IMAP応答でサイズが欠落していれば、サイズ不明の本文として取得せず拒否する。
      */
     public function testMissingDeclaredSizeDoesNotCallBodyFetcher(): void
     {
@@ -611,10 +608,7 @@ final class MimeMessageDecoderTest extends TestCase
     }
 
     /**
-     * The IMAP-declared size understates the real fetched size here,
-     * so this specifically exercises the second checkpoint (the raw
-     * fetched body itself), independent of the first (the declared
-     * part->bytes checked before the fetch).
+     * IMAPの申告サイズを実サイズより小さく設定し、取得後の本文サイズ検査だけで拒否されることを確認する。
      */
     public function testFetchedBodyExceedingEncodedLimitFailsBeforeDecoding(): void
     {
@@ -645,11 +639,8 @@ final class MimeMessageDecoderTest extends TestCase
     }
 
     /**
-     * A base64 body whose encoded size fits comfortably within the
-     * transfer-encoded limit can still decode to something over the
-     * final UTF-8 limit; this must be rejected right after decoding,
-     * before charset conversion is even attempted, without exposing
-     * the mail's content in the exception.
+     * base64の状態では上限内でも、デコード直後に最終的なUTF-8用の上限を超える場合がある。
+     * 文字コード変換を実行せず、例外に本文を含めないことを確認する。
      */
     public function testDecodedBodyExceedingFinalLimitFailsAfterDecoding(): void
     {
@@ -685,11 +676,8 @@ final class MimeMessageDecoderTest extends TestCase
     }
 
     /**
-     * Converting from a legacy charset to UTF-8 can grow the byte
-     * count (e.g. ISO-8859-1's non-ASCII bytes each become 2 UTF-8
-     * bytes), so a body that fits the final limit right after
-     * transfer-decoding can still exceed it once converted. This
-     * must be caught after conversion, not only after decoding.
+     * ISO-8859-1の非ASCII文字はUTF-8で2バイトになるため、デコード直後は上限内でも変換後に超過し得る。
+     * 文字コード変換後のサイズ検査でも拒否できることを確認する。
      */
     public function testCharsetConversionExceedingFinalLimitFailsAfterConversion(): void
     {

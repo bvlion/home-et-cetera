@@ -19,11 +19,8 @@ final class LegacyDatabaseEnvironmentLoader
     ];
 
     /**
-     * Reads legacy database connection values from exactly the given
-     * file. Values are parsed locally with Dotenv::parse(), which
-     * never mutates $_ENV/$_SERVER/putenv(), so there is no fallback
-     * to the process environment: a variable that only exists as an
-     * OS environment variable is never picked up here.
+     * 移行元の接続設定は指定ファイルからだけ読み込む。Dotenv::parse() はプロセス環境を書き換えず、
+     * ファイルにない変数を $_ENV、$_SERVER、getenv() から補完しない。
      *
      * @return array{
      *     host: string,

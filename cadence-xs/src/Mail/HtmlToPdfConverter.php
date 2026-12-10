@@ -22,23 +22,14 @@ use Throwable;
 final class HtmlToPdfConverter
 {
     /**
-     * Bundled under resources/fonts/IPAexGothic (IPA Font License
-     * Agreement v1.0, see the license file there), instead of
-     * relying on XServer's installed fonts. Registered under
-     * OVERRIDDEN_FONT_FAMILIES below so it is the only font Dompdf
-     * can ever select, regardless of what the mail's own font-family
-     * declares: Dompdf, unlike a browser, does not fall back to a
-     * different font per glyph when the selected font is missing
-     * characters, so letting an unregistered or non-CJK font win
-     * would silently render Japanese text as blank glyphs.
+     * XServerのインストール済みフォントに依存しないよう、IPAex Gothicを同梱する。
+     * ライセンスは resources/fonts/IPAexGothic 内の IPA Font License Agreement v1.0 を参照。
+     * Dompdfはグリフ単位で別のフォントに切り替えられないため、
+     * メールが指定したフォントに日本語のグリフがないと文字が空白になる。
      *
-     * TrueType (.ttf), not OpenType/CFF (.otf), is required here:
-     * dompdf/php-font-lib's CID font embedding only reliably embeds
-     * the `glyf`-outline flavor. A CFF-outline .otf (e.g. Noto Sans
-     * JP as distributed by Google Fonts / Noto CJK) registers and
-     * "renders" without error, but produces a corrupt embedded font
-     * program that most PDF viewers fail to parse, showing garbled
-     * glyphs instead of the Japanese text.
+     * dompdf/php-font-libによるCIDフォントの埋め込みには、glyfアウトラインのTrueTypeが必要。
+     * CFFアウトラインのOpenTypeは登録と描画に成功しても、埋め込まれたフォントを
+     * 多くのPDFビューアーが読み取れず、日本語が文字化けする。
      */
     private const FONT_FAMILY = 'IPAex Gothic';
     private const FONT_DIRECTORY = __DIR__
@@ -46,24 +37,13 @@ final class HtmlToPdfConverter
     private const FONT_PATH = self::FONT_DIRECTORY . '/ipaexg.ttf';
 
     /**
-     * Dompdf is known to use a large multiple of the input HTML's
-     * size in memory while rendering, and this HTML (including any
-     * inline data URI images, which count toward this the same as
-     * any other byte) comes from an untrusted mail. Actual memory
-     * usage depends heavily on the HTML's structure and embedded
-     * images, and the true PHP memory_limit on XServer is not
-     * confirmed, so this is not a value that guarantees safety --
-     * it is an operational upper bound chosen to reduce the risk of
-     * a single oversized mail exhausting memory or the request time
-     * limit for the whole batch. A mail over this limit is treated
-     * as a conversion failure for that mail only, not truncated and
-     * partially rendered.
+     * Dompdfの描画時に必要なメモリは、HTMLの構造や埋め込み画像によって
+     * 入力サイズの何倍にもなる。この上限は、単一のメールがバッチ全体のメモリや
+     * 実行時間を使い切るリスクを抑えるためのもので、XServerでの動作を保証する値ではない。
+     * data URIの画像もサイズに含め、上限を超えたメールは途中まで描画せず変換失敗とする。
      *
-     * MimeMessageDecoder enforces this same limit earlier, while
-     * extracting the HTML body from the mail, so that an oversized
-     * part is rejected before it is even fully fetched/decoded
-     * in memory. The check here is a last-resort backstop for
-     * whatever HTML this method is ever called with directly.
+     * MimeMessageDecoderでも本文の取得・デコード時に上限を適用する。
+     * ここでは変換処理を直接呼び出した場合にも上限を適用する。
      */
     public const MAX_HTML_BYTES = 5_000_000;
     public const MAX_IMAGE_BYTES = 2_000_000;
@@ -74,19 +54,10 @@ final class HtmlToPdfConverter
     private const MAX_IMAGE_REDIRECTS = 3;
 
     /**
-     * Every font family name Dompdf itself ships in
-     * lib/fonts/installed-fonts.dist.json. A mail's own CSS cannot
-     * make Dompdf select a non-Japanese font by using `!important`
-     * or a more specific selector, because these are the only family
-     * names Dompdf's FontMetrics::getFont() can ever resolve to
-     * something other than Options::defaultFont() (itself set to
-     * FONT_FAMILY below) -- overriding all of them, in addition to
-     * FONT_FAMILY, removes every non-Japanese font Dompdf could
-     * possibly pick. Any other family name a mail requests simply
-     * fails to resolve and falls through to defaultFont(), per
-     * Css\Style::_get_font_family(). This is verified by
-     * HtmlToPdfConverterTest against Dompdf's actual source
-     * (vendor/dompdf/dompdf), not merely by observed behavior.
+     * メール側のCSSが !important や詳細度の高いセレクターを使っても日本語を描画できるよう、
+     * lib/fonts/installed-fonts.dist.json にあるDompdfの全組み込みフォント名を差し替える。
+     * FontMetrics::getFont() で解決できない名前には、Css\Style::_get_font_family() が
+     * FONT_FAMILYに設定した既定フォントを使う。この前提はDompdfのソースに照らしてテストする。
      */
     private const OVERRIDDEN_FONT_FAMILIES = [
         self::FONT_FAMILY,
@@ -150,10 +121,8 @@ final class HtmlToPdfConverter
                 }
             }
 
-            // Dompdf cannot split a table cell across pages. Normalize the
-            // table structure around a large body while retaining nested
-            // tables that are not part of that structure, such as ranking
-            // rows and columns.
+            // Dompdfは表のセルをページ間で分割できないため、長い本文を囲む表を正規化する。
+            // ランキングの行や列など、本文を囲む構造に含まれない入れ子の表は維持する。
             $layoutElements = [];
 
             foreach (iterator_to_array($document->getElementsByTagName('td')) as $tableCell) {
@@ -871,10 +840,8 @@ final class HtmlToPdfConverter
         $options->setIsJavascriptEnabled(false);
         $options->setIsHtml5ParserEnabled(true);
         $options->setDefaultFont(self::FONT_FAMILY);
-        // Dompdf's local-file access is restricted to its own chroot
-        // (its package directory by default), so the bundled font
-        // directory must be added explicitly or registerFont() below
-        // fails silently and PDFs fall back to a non-CJK core font.
+        // Dompdfのchrootに同梱フォントのディレクトリを含めないと、
+        // 登録に失敗し、日本語のグリフを持たない組み込みフォントが使われる。
         $options->setChroot([self::FONT_DIRECTORY]);
 
         $dompdf = new Dompdf($options);
@@ -883,9 +850,8 @@ final class HtmlToPdfConverter
             $this->registerJapaneseFont($dompdf);
             $dompdf->loadHtml($html, 'UTF-8');
             $dompdf->setPaper('A4', 'portrait');
-            // Dompdf supplies missing rows and cells inside tables, but does
-            // not supply a missing table around internal table boxes (CSS
-            // 2.1 §17.2.1). Inspect the cascaded display before sizing begins.
+            // Dompdfは表内の行やセルを補うが、表の内部ボックスを囲む匿名表は補わない（CSS 2.1 §17.2.1）。
+            // サイズ計算の前に、カスケード適用後のdisplayを確認する。
             $dompdf->setCallbacks([[
                 'event' => 'begin_page_reflow',
                 'f' => static function (AbstractFrameDecorator $page): void {
@@ -946,24 +912,11 @@ final class HtmlToPdfConverter
     }
 
     /**
-     * IPAex Gothic ships a single (regular) weight, so the same
-     * physical font also stands in for bold/italic variants: Dompdf
-     * will render them without a true bold/italic outline, but the
-     * Japanese text stays readable, which is this feature's only
-     * goal (see the FONT_FAMILY docblock).
+     * IPAex Gothicには標準の書体しかないため、太字や斜体も同じフォントを参照して日本語の可読性を保つ。
      *
-     * FontMetrics::registerFont() writes a fresh copy of the font
-     * file (plus metrics) to disk for every distinct (family, style)
-     * pair it is called with, even when the source file is
-     * identical. Registering FONT_PATH once under FONT_FAMILY's
-     * normal style is therefore the only real registerFont() call;
-     * every other name/style combination in OVERRIDDEN_FONT_FAMILIES
-     * is set up as an alias pointing at that same registered path
-     * via setFontFamily(), which only updates FontMetrics' in-memory
-     * and cached lookup table, not the font file itself. Calling
-     * registerFont() once per name (14 families x 4 styles = 56
-     * calls) would instead duplicate the ~6MB font up to 56 times on
-     * first use.
+     * FontMetrics::registerFont() はフォント名とスタイルの組み合わせごとにファイルとメトリクスを複製する。
+     * 約6 MBのフォントを最大56回複製せずに済むよう、一度だけ登録し、残りは
+     * setFontFamily() で登録済みのパスを参照させる。
      */
     private function registerJapaneseFont(Dompdf $dompdf): void
     {

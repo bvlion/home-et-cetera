@@ -58,10 +58,7 @@ final class LegacyDataFileDecoderTest extends TestCase
 
     public function testMissingRequiredKeyIsStillARowNotAnError(): void
     {
-        // Structural decoding does not check for individual required
-        // keys; a row missing target_date is still a valid JSON object
-        // and is passed through. Field-level validation happens later
-        // in LegacyDataImporter::resolve().
+        // 必須キーの検証は構造のデコード後、LegacyDataImporter::resolve() で行う。
         $result = (new LegacyDataFileDecoder())->decodeRowListFile(
             'dating.json',
             '[{"id":1,"message":"Example."}]',
@@ -110,11 +107,7 @@ final class LegacyDataFileDecoderTest extends TestCase
 
     public function testRejectsAnEmptyArrayAsAnObjectFile(): void
     {
-        // `[]` and `{}` are indistinguishable once decoded in assoc
-        // mode, which is exactly why decodeObjectFile() decodes
-        // without assoc mode first. An empty JSON array must still be
-        // rejected even though it decodes to the same empty PHP array
-        // as `{}` would under assoc mode.
+        // 連想配列へ変換すると [] と {} を区別できないため、デコード時に [] を拒否することを確認する。
         $result = (new LegacyDataFileDecoder())->decodeObjectFile(
             'channel_map.json',
             '[]',

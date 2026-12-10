@@ -1654,8 +1654,8 @@ final class MailProcessingServiceTest extends TestCase
             new Logger('test', [$logHandler]),
         );
 
-        // Exercise the real converter's exception chain independently of any
-        // particular HTML layout bug. This autoloader is local to the test process.
+        // 特定のHTMLレイアウトの不具合に頼らず、実際の変換処理が例外を連鎖させることを確認する。
+        // このオートローダーはテストを実行するプロセス内でのみ有効。
         $renderFailure = new RuntimeException('Example renderer unavailable.');
         spl_autoload_register(static function (string $class) use ($renderFailure): void {
             if ($class === \Dompdf\Renderer::class) {

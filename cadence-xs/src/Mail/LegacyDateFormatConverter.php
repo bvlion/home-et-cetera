@@ -8,19 +8,11 @@ use DateTimeImmutable;
 use RuntimeException;
 
 /**
- * Formats a DateTimeImmutable using a legacy BvlionBatch4 prefix_format
- * pattern (an Apache Commons FastDateFormat / java.text.SimpleDateFormat
- * pattern). PHP's own DateTimeInterface::format() uses different letters
- * for the same meaning, and has no directive for a non-zero-padded
- * minute or second, so the legacy pattern cannot simply be translated
- * into a PHP format string and passed to format() as-is; each token is
- * instead resolved and rendered directly against the given date.
+ * BvlionBatch4の prefix_format はApache CommonsのFastDateFormat（java.text.SimpleDateFormat互換）に従う。
+ * PHPの書式では同じ意味でも指定文字が異なり、ゼロ埋めなしの分・秒を表せないため、トークンごとに整形する。
  *
- * Only the token set needed to reproduce the old mail Slack display
- * name (year, month, day, hour, minute, second and literal text) is
- * supported. An unsupported token throws rather than silently
- * producing a wrong date, since a mistranslated format would post an
- * incorrect timestamp to Slack.
+ * 旧Slack表示名に必要な年月日時分秒とリテラルだけに対応する。未対応のトークンは、
+ * 誤った日時がSlackへ投稿されるのを防ぐため例外にする。
  */
 final class LegacyDateFormatConverter
 {
@@ -70,12 +62,6 @@ final class LegacyDateFormatConverter
         return $result;
     }
 
-    /**
-     * Renders a single FastDateFormat token run. FastDateFormat's
-     * Number rule treats the pattern letter count as the minimum digit
-     * count: a single letter (e.g. "m") is not zero-padded, while a
-     * run of N letters (e.g. "mmm") is zero-padded to N digits.
-     */
     private function formatToken(
         DateTimeImmutable $date,
         string $character,
@@ -103,10 +89,8 @@ final class LegacyDateFormatConverter
     }
 
     /**
-     * Zero-pads a numeric field to at least $count digits, matching
-     * FastDateFormat's Number rule where the pattern letter count is
-     * the minimum digit count (e.g. "ddd" with day 5 renders "005").
-     * A single-letter pattern is left unpadded.
+     * FastDateFormatのNumber規則では、同じ書式文字の連続数を最小桁数とする。
+     * 例えば日付の5日を「ddd」で指定すると「005」になる。
      */
     private function formatNumber(int $value, int $count): string
     {

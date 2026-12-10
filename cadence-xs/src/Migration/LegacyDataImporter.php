@@ -23,9 +23,7 @@ final class LegacyDataImporter
     }
 
     /**
-     * Validates the legacy export files against the new schema and
-     * resolves legacy Slack channel names to new channel IDs. No
-     * database is touched.
+     * 移行先のスキーマに照らして検証し、旧Slackチャンネル名を解決する。データベースへの接続は不要。
      *
      * @param list<array<string, mixed>> $datingRows
      * @param list<array<string, mixed>> $mailApiRows
@@ -163,11 +161,8 @@ final class LegacyDataImporter
     }
 
     /**
-     * Validates, and unless dry-run, imports the legacy data into the
-     * new schema. Whether or not this is a dry run, the target tables
-     * are checked for emptiness and the run is aborted without writing
-     * anything if any of them already has data. All inserts happen in
-     * a single transaction, which is rolled back on any failure.
+     * ドライランでも移行先に既存データがあれば中止する。
+     * 全件を同じトランザクションで追加し、1件でも失敗した場合はすべて取り消す。
      *
      * @param list<array<string, mixed>> $datingRows
      * @param list<array<string, mixed>> $mailApiRows
@@ -308,13 +303,7 @@ final class LegacyDataImporter
     }
 
     /**
-     * Determines whether an import() report represents a successful
-     * outcome for the mode it ran in: for a dry run, the pre-checks
-     * must have passed (valid input, all target tables empty); for a
-     * real run, the insert must actually have executed.
-     *
-     * @param array<string, mixed> $report the array returned by import(),
-     *     read for its 'valid', 'can_execute', 'dry_run' and 'executed' keys
+     * @param array<string, mixed> $report
      */
     public static function isSuccessful(array $report): bool
     {
@@ -386,11 +375,7 @@ final class LegacyDataImporter
     }
 
     /**
-     * Resolves a legacy channel name to a new channel ID via
-     * $channelMap. Every code path that drops a row from the
-     * resolved output because a channel name could not be resolved
-     * also appends a matching entry to $errors, so a row is never
-     * silently excluded.
+     * チャンネル名を解決できずに行を除外する場合は、対応する検証エラーを必ず記録する。
      *
      * @param array<string, mixed> $channelMap
      * @param array<string, true> $usedChannelNames

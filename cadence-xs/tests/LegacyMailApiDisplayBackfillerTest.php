@@ -46,9 +46,7 @@ final class LegacyMailApiDisplayBackfillerTest extends TestCase
     }
 
     /**
-     * Simulates 2 rows already imported by Issue #15's ordinary
-     * import, before the user_name / icon_url / prefix_format columns
-     * existed: their display columns are still NULL.
+     * Issue #15の通常取り込みで表示用の列が追加される前に登録された行を再現する。
      */
     private function insertPreExistingRows(): void
     {
@@ -256,8 +254,7 @@ final class LegacyMailApiDisplayBackfillerTest extends TestCase
         self::assertSame(1, $report['conflict_count']);
         self::assertSame(0, $report['updated_count']);
 
-        // Row 41 would have been a safe no-op update on its own, but
-        // the whole run must still abort because row 40 conflicts.
+        // IDが41の行に更新の必要がなくても、IDが40の行の競合により処理全体が中止される。
         $row40UserName = $this->connection
             ->query('SELECT user_name FROM mail_api WHERE id = 40')
             ->fetchColumn();

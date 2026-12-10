@@ -95,12 +95,8 @@ final class HtmlToPdfConverterTest extends TestCase
     }
 
     /**
-     * Verifies the Japanese text is actually rendered with a
-     * genuine, glyph-bearing CJK font, not merely that a PDF was
-     * produced. A regression here (e.g. the font failing to
-     * register, or Dompdf falling back to a core font) would
-     * otherwise still pass a "starts with %PDF-" check while
-     * rendering the Japanese text as blank or garbled glyphs.
+     * PDFの生成だけでは日本語の欠落や文字化けを検出できないため、
+     * 日本語のグリフを持つフォントが実際に埋め込まれたことを確認する。
      */
     public function testConvertsHtmlWithJapaneseText(): void
     {
@@ -110,11 +106,8 @@ final class HtmlToPdfConverterTest extends TestCase
 
         self::assertStringStartsWith('%PDF-', $pdf);
         self::assertStringContainsString('IPAexGothic', $pdf);
-        // TrueType CID embedding (CIDFontType2/FontFile2), not the
-        // CFF/OpenType flavor (CIDFontType0/FontFile3): dompdf's font
-        // embedding only reliably supports the former, confirmed by
-        // manually rasterizing PDFs from both during development (see
-        // PR description for that manual check).
+        // Dompdfで安定して埋め込めるのはTrueTypeのCIDFontType2とFontFile2。
+        // OpenType/CFFとの違いは、開発時に両方のPDFを画像化して確認した。
         self::assertStringContainsString('/Subtype /CIDFontType2', $pdf);
         self::assertStringNotContainsString('/Subtype /CIDFontType0', $pdf);
 
@@ -122,16 +115,13 @@ final class HtmlToPdfConverterTest extends TestCase
 
         self::assertSame('TrueType', $font->getFontType());
         self::assertGreaterThan(0, $font->getData('head', 'unitsPerEm'));
-        // More than 1 confirms actual Japanese glyphs were subsetted
-        // in beyond the mandatory .notdef glyph (index 0).
+        // 必須の .notdef（インデックス0）に加え、日本語のグリフが含まれていることを確認する。
         self::assertGreaterThan(1, $font->getData('maxp', 'numGlyphs'));
     }
 
     /**
-     * Dompdf does not fall back through a font stack per glyph the
-     * way a browser does, so a mail's own font-family must be
-     * overridden outright rather than merely supplemented with a
-     * Japanese fallback.
+     * Dompdfはグリフ単位で代替フォントへ切り替えないため、
+     * メール側の font-family に代替フォントを足すだけでは日本語を表示できない。
      */
     public function testEmailsOwnFontFamilyDoesNotOverrideJapaneseFont(): void
     {
@@ -146,16 +136,8 @@ final class HtmlToPdfConverterTest extends TestCase
     }
 
     /**
-     * A mail's own `!important` (or a highly specific selector) on
-     * font-family cannot be beaten by an injected CSS override rule
-     * of ours, since author-origin `!important` declarations are
-     * compared to each other by specificity/source order, not
-     * automatically beaten by another `!important` rule. This is why
-     * HtmlToPdfConverter does not try to win that cascade at all: it
-     * instead makes every font name Dompdf can resolve (see
-     * HtmlToPdfConverter::OVERRIDDEN_FONT_FAMILIES) resolve to the
-     * Japanese font, so whichever family name wins the cascade is
-     * irrelevant. These three cases mirror the ones raised in review.
+     * メール側の !important 指定や詳細度の高いセレクターは、追加のCSSで常に上書きできるとは限らない。
+     * カスケードの結果にかかわらず、選ばれたフォント名が日本語フォントに解決されることを確認する。
      */
     public function testImportantInlineFontFamilyDoesNotOverrideJapaneseFont(): void
     {
@@ -198,14 +180,6 @@ final class HtmlToPdfConverterTest extends TestCase
         self::assertStringNotContainsString('/Subtype /CIDFontType0', $pdf);
     }
 
-    /**
-     * Dompdf is known to use a large multiple of the input HTML's
-     * size in memory while rendering; an oversized mail must fail
-     * that single mail rather than being truncated and partially
-     * rendered, or risking exhausting memory/time for the whole
-     * batch. See HtmlToPdfConverter::MAX_HTML_BYTES for the exact
-     * threshold and rationale.
-     */
     public function testOversizedHtmlFailsWithoutExposingContent(): void
     {
         $secretMarker = 'EXAMPLE-SECRET-MAIL-CONTENT';
@@ -228,12 +202,6 @@ final class HtmlToPdfConverterTest extends TestCase
         }
     }
 
-    /**
-     * Inline data URIs are part of the same HTML string handed to
-     * Dompdf, so they must count toward the size limit like any
-     * other byte -- a mail cannot smuggle an oversized body past the
-     * check just by moving the bulk of it into a data URI.
-     */
     public function testDataUriCountsTowardHtmlSizeLimit(): void
     {
         $oversizedHtml = '<html><body><img src="data:image/png;base64,'
@@ -987,11 +955,8 @@ PHP,
     }
 
     /**
-     * Extracts the PDF's embedded FontFile2 stream (the CID-keyed
-     * TrueType font program dompdf embeds for CJK text) and parses
-     * it with php-font-lib, the same library dompdf itself uses to
-     * process fonts. This is only valid for the single-page, single
-     * embedded font PDFs this converter produces in these tests.
+     * Dompdfと同じphp-font-libで、埋め込まれたTrueTypeフォントを解析する。
+     * この抽出処理は、テストで生成する1ページ・埋め込みフォント1つのPDFを前提とする。
      */
     private function loadEmbeddedFontFile2(string $pdf): \FontLib\TrueType\File
     {
