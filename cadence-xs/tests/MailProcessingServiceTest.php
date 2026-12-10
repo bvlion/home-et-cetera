@@ -21,6 +21,8 @@ use GuzzleHttp\Psr7\Response;
 use Monolog\Handler\TestHandler;
 use Monolog\Logger;
 use PDOException;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -1525,6 +1527,8 @@ final class MailProcessingServiceTest extends TestCase
         self::assertCount(0, $requestHistory);
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testLogsOriginalPdfFailuresAndContinuesProcessing(): void
     {
         $mailRuleRepository = $this->createStub(MailRuleRepository::class);
@@ -1550,17 +1554,7 @@ final class MailProcessingServiceTest extends TestCase
             [
                 'uid' => 103,
                 'sender' => 'example-sender@example.test',
-                'subject' => 'Example message with a table cell outside a table.',
-            ],
-            [
-                'uid' => 104,
-                'sender' => 'example-sender@example.test',
-                'subject' => 'Another example message with a table cell outside a table.',
-            ],
-            [
-                'uid' => 105,
-                'sender' => 'example-sender@example.test',
-                'subject' => 'Example message with a table row displayed as a block.',
+                'subject' => 'Example message with a rendering failure.',
             ],
             [
                 'uid' => 102,
@@ -1569,7 +1563,7 @@ final class MailProcessingServiceTest extends TestCase
             ],
         ]);
         $mailbox
-            ->expects(self::exactly(5))
+            ->expects(self::exactly(3))
             ->method('readMessage')
             ->willReturnCallback(
                 function (
@@ -1593,11 +1587,7 @@ final class MailProcessingServiceTest extends TestCase
                         return [
                             'subject' => 'Example confidential subject.',
                             'body' => $sensitiveText,
-                            'html_body' => match ($uid) {
-                                103, 104 => '<p style="display:table-cell">' . $sensitiveText . '</p>',
-                                105 => '<table><tr style="display:block"><td>'
-                                    . $sensitiveText . '</td></tr></table>',
-                            },
+                            'html_body' => '<p>' . $sensitiveText . '</p>',
                             'received_at' => $this->exampleReceivedAt(),
                         ];
                     }
@@ -1623,7 +1613,7 @@ final class MailProcessingServiceTest extends TestCase
             MailProcessingHistoryRepository::class,
         );
         $historyRepository
-            ->expects(self::exactly(5))
+            ->expects(self::exactly(3))
             ->method('find')
             ->willReturn(null);
         $historyRepository
@@ -1664,21 +1654,27 @@ final class MailProcessingServiceTest extends TestCase
             new Logger('test', [$logHandler]),
         );
 
+        // Exercise the real converter's exception chain independently of any
+        // particular HTML layout bug. This autoloader is local to the test process.
+        $renderFailure = new RuntimeException('Example renderer unavailable.');
+        spl_autoload_register(static function (string $class) use ($renderFailure): void {
+            if ($class === \Dompdf\Renderer::class) {
+                throw $renderFailure;
+            }
+        }, prepend: true);
+
         $result = $service->process();
         self::assertSame(
             [
                 'success' => false,
-                'failure_count' => 4,
+                'failure_count' => 2,
             ],
             $result,
         );
         $records = $logHandler->getRecords();
-        self::assertCount(4, $records);
-        self::assertSame(
-            'Parent table not found for table cell',
-            $records[1]->context['exception']->getPrevious()?->getMessage(),
-        );
-        self::assertSame('Frame not found in cellmap', $records[3]->context['exception']->getPrevious()?->getMessage());
+        self::assertCount(2, $records);
+        self::assertSame('HTML to PDF conversion failed.', $records[1]->context['exception']->getMessage());
+        self::assertSame($renderFailure, $records[1]->context['exception']->getPrevious());
         self::assertCount(1, $requestHistory);
         self::assertStringContainsString(
             'Example normal subject.',

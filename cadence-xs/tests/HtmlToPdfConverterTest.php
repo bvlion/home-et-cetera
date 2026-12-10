@@ -16,18 +16,28 @@ use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response;
 use Monolog\Handler\TestHandler;
 use Monolog\Logger;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
 final class HtmlToPdfConverterTest extends TestCase
 {
-    public function testConvertsHtmlToPdfBinary(): void
+    #[TestWith(['<p>Example</p>'], 'paragraph')]
+    #[TestWith(['<table><tr style="display:block"><td>Example</td></tr></table>'], 'cell outside the cellmap')]
+    #[TestWith(['<table style="display:inline-block"><tr><td>Example</td></tr></table>'], 'row in shrink-to-fit box')]
+    #[TestWith(['<p style="display:table-cell">Example</p>'], 'cell without a table')]
+    public function testConvertsHtmlToPdfBinary(string $body): void
     {
-        $pdf = (new HtmlToPdfConverter())->convert(
-            '<html><body><p>Example HTML body.</p></body></html>',
-        );
-
+        $pdf = (new HtmlToPdfConverter())->convert('<html><body>' . $body . '</body></html>');
         self::assertStringStartsWith('%PDF-', $pdf);
+        preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $streams);
+        $text = mb_convert_encoding('Example', 'UTF-16BE', 'UTF-8');
+        foreach ($streams[1] as $stream) {
+            if (str_contains((string) @gzuncompress($stream), $text)) {
+                return;
+            }
+        }
+        self::fail('Expected the rendered PDF to contain the example text.');
     }
 
     public function testConvertsNestedTableCellContentAcrossPages(): void
