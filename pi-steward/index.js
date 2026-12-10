@@ -55,7 +55,6 @@ db.ref('pi').on('child_changed', (changedSnapshot) => {
       ])
 
       const isMonitor1 = loadFlag()
-      // true なら monitor2 に切り替え
       remo(isMonitor1 ? process.env.NATURE_REMO_MONITOR_2_SIGNAL_ID : process.env.NATURE_REMO_MONITOR_1_SIGNAL_ID)
       saveFlag(!isMonitor1)
       break;
@@ -85,17 +84,17 @@ db.ref('pi').on('child_changed', (changedSnapshot) => {
         }
       }).then((res) => {
         logger.exec.info(res.data)
-        if (res.data.holiday) { // 祝日なら true にする
+        if (res.data.holiday) {
           nowHoliday = res.data.holiday
         }
-        if (res.data.force) { // 強制フラグを最後にチェック
+        if (res.data.force) { // 強制設定は土日・祝日の判定よりも優先する。
           nowHoliday = res.data.holiday
         }
 
         if (nowHoliday) {
           curtain('turnOn')
         } else {
-          // CD on
+          // 平日の朝はCDを再生する。
           remo(process.env.NATURE_REMO_MORNING_SIGNAL_ID)
         }
       })
@@ -175,7 +174,7 @@ let curtain = (command) => {
 }
 
 let wm2_cmd = (sesame_id, key_secret_hex, cmd) => {
-  //(toggle:88,lock:82,unlock:83)
+  // Sesame APIのコマンド番号は切り替えが88、施錠が82、解錠が83。
   let base64_history = Buffer.from(process.env.SESAME_HISTORY_LABEL).toString('base64')
 
   let key = Buffer.from(key_secret_hex, 'hex')

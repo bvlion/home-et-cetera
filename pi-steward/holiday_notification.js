@@ -39,14 +39,13 @@ axios.get(process.env.HOLIDAY_API_URL + nowYear + '-' + nowMonth + '-' + nowDay,
   .then((res1) =>
       axios.get(process.env.HOLIDAY_API_URL + afterYear + '-' + afterMonth + '-' + afterDay, holidayRequestConfig)
       .then((res2) => {
-        // 祝日だった場合は上書き
         if (res1.data.holiday) {
           nowHoliday = res1.data.holiday;
         }
         if (res2.data.holiday) {
           afterHoliday = res2.data.holiday;
         }
-        // 強制設定されている場合は上書き
+        // 強制設定は土日・祝日の判定よりも優先する。
         if (res1.data.force) {
           nowHoliday = res1.data.holiday;
         }
@@ -59,11 +58,9 @@ axios.get(process.env.HOLIDAY_API_URL + nowYear + '-' + nowMonth + '-' + nowDay,
           params.append('volume', process.env.HOLIDAY_NOTIFICATION_VOLUME)
           params.append('type', process.env.HOLIDAY_NOTIFICATION_TYPE)
 
-          // 明日が休みの場合
           if (afterHoliday) {
             params.append('text', process.env.HOLIDAY_NOTIFICATION_HOLIDAY_TEXT)
           }
-          // 明日が平日の場合
           if (!afterHoliday) {
             params.append('text', process.env.HOLIDAY_NOTIFICATION_WORKDAY_TEXT)
           }

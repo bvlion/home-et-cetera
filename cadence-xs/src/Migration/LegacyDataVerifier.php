@@ -16,9 +16,7 @@ final class LegacyDataVerifier
     }
 
     /**
-     * Compares the legacy export files against the current database
-     * content. Only counts, match/mismatch numbers, and booleans are
-     * returned; no field value is ever included in the result.
+     * 移行データの値を公開せずに照合結果を確認できるよう、件数と判定結果だけを返す。
      *
      * @param list<array<string, mixed>> $datingRows
      * @param list<array<string, mixed>> $mailApiRows

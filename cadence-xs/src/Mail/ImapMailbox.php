@@ -224,12 +224,8 @@ class ImapMailbox
     }
 
     /**
-     * Extracts the message arrival date. imap_fetch_overview()'s
-     * `udate` is documented as the UNIX timestamp of the arrival
-     * date, i.e. the IMAP server's INTERNALDATE -- the same value
-     * JavaMail's Message::getReceivedDate() reads for IMAP messages.
-     * The `date` field (from the Date header) is a different value
-     * and is not used here.
+     * imap_fetch_overview() の udate はIMAPサーバーの受信日時（INTERNALDATE）のUNIX時刻で、
+     * JavaMailの Message::getReceivedDate() と同じ値を指す。Dateヘッダー由来の date は送信側の値。
      */
     private function extractReceivedAt(object $overview): ?DateTimeImmutable
     {

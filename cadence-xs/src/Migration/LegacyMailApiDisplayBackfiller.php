@@ -11,17 +11,9 @@ use Psr\Log\NullLogger;
 use Throwable;
 
 /**
- * Fills in user_name, icon_url and prefix_format for mail_api rows
- * that were already imported before those columns existed (Issue
- * #15's 44 production rows). Existing rows are never deleted or
- * re-inserted; only the three display columns are updated, and only
- * after each row has been matched against mail_api.json by its other
- * already-imported fields (id, target_from, to_folder, channel_id,
- * enable_flag), reusing LegacyDataImporter::resolveMailApiRows() so
- * legacy channel names resolve exactly the same way a normal import
- * would. A row whose display columns already hold a different,
- * non-null value is treated as a conflict and aborts the whole run
- * rather than being silently overwritten.
+ * Issue #15で表示用の列が追加される前に取り込んだ行へ user_name、icon_url、prefix_format を補う。
+ * 通常の取り込みと同じチャンネル名解決を適用し、mail_api.json と取り込み済みの列が一致する行だけを更新する。
+ * 表示用の列に異なる非NULL値が入っている行が1件でもあれば、既存値を上書きせず処理全体を中止する。
  */
 final class LegacyMailApiDisplayBackfiller
 {

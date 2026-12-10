@@ -65,10 +65,7 @@ final class LegacyDatabaseEnvironmentLoaderTest extends TestCase
 
     public function testDoesNotFallBackToProcessEnvironmentWhenFileIsMissing(): void
     {
-        // Even though the process environment already has every
-        // required LEGACY_DB_* variable set, a missing --env-file
-        // must still fail: this loader must never read from
-        // $_ENV/$_SERVER/getenv() as a fallback.
+        // 必須変数がすべてプロセス環境にあっても、指定ファイルがなければ読み込みは失敗する。
         $keys = [
             'LEGACY_DB_HOST',
             'LEGACY_DB_PORT',

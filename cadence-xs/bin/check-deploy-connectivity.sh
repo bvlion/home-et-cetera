@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
 #
-# Side-effect-free post-deploy HTTP connectivity check.
+# 配備後のAPIへ認証なしでPOSTし、HTTP 401が返ることを確認する。
+# 実際のBearerトークンを送らないため、Slack投稿、IMAP・ETCへの接続、データベースへの書き込みは発生しない。
 #
-# Sends an Authorization-header-less POST to the Bearer-token-protected
-# APIs and verifies each responds HTTP 401. This only proves routing reaches
-# each endpoint and the Bearer-token-protected endpoint rejects an
-# unauthenticated request with 401; it never sends a real Bearer Token and
-# never triggers Slack posts, IMAP or ETC access, or database writes.
-#
-# Usage:
+# 使用方法
 #   bin/check-deploy-connectivity.sh <base-url>
 #   DEPLOY_BASE_URL=<base-url> bin/check-deploy-connectivity.sh
 #
-# Reusable from GitHub Actions, a local shell, or an SSH session on the
-# production host — it has no dependency beyond curl.
+# curlがあれば、GitHub Actions、ローカルシェル、配備先のSSHセッションから実行できる。
 
 set -euo pipefail
 

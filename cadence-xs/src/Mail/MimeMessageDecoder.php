@@ -15,19 +15,10 @@ final class MimeMessageDecoder
     private const MAX_BODY_LENGTH = 4000;
 
     /**
-     * Upper bound for an HTML part while it is still in its
-     * transfer-encoded form (base64 or quoted-printable), checked
-     * against both the IMAP-declared part size and the raw fetched
-     * body, before any decoding is attempted -- so an oversized part
-     * is rejected without ever calling the (potentially expensive)
-     * body fetcher, and without base64_decode()/
-     * quoted_printable_decode() ever running on it. Sized well above
-     * HtmlToPdfConverter::MAX_HTML_BYTES to comfortably cover
-     * base64's exact 4/3 inflation and quoted-printable's much less
-     * predictable (worst case roughly 3x) inflation; it does not
-     * need to precisely predict the final decoded size, because the
-     * decoded/UTF-8-converted result is independently re-checked
-     * against HtmlToPdfConverter::MAX_HTML_BYTES afterwards.
+     * 転送エンコードされたHTMLは、IMAPの申告サイズと取得した本文の両方を検査する。
+     * 申告サイズが上限を超えれば取得を省き、実サイズが上限を超えればデコードを省く。
+     * デコード後の上限より大きいのは、base64で4/3倍、quoted-printableで最大約3倍に膨らむため。
+     * デコード後とUTF-8変換後は HtmlToPdfConverter::MAX_HTML_BYTES で別途検査する。
      */
     private const MAX_ENCODED_HTML_BYTES = HtmlToPdfConverter::MAX_HTML_BYTES
         * 4;
@@ -127,13 +118,10 @@ final class MimeMessageDecoder
 
     /**
      * @param callable(string): (string|false) $bodyFetcher
-     * @param int|null $maxEncodedBytes Checked against the
-     *        IMAP-declared part size and the raw (still
-     *        transfer-encoded) fetched body. Null (used for
-     *        decodeBody()'s plain-text search) disables this check.
-     * @param int|null $maxDecodedBytes Checked against the body
-     *        after transfer decoding, and again after UTF-8
-     *        conversion. Null disables this check.
+     * @param int|null $maxEncodedBytes IMAPの申告サイズと転送エンコードされた本文に適用する上限。
+     *        decodeBody() でプレーンテキストを検索する場合は null で検査を省く。
+     * @param int|null $maxDecodedBytes 転送デコード後とUTF-8変換後の本文に適用する上限。
+     *        null の場合は検査を省く。
      * @param array<string, array{content_type: string, content: string}>|null
      *        $inlineImages Content-IDをキーとするinline画像です。
      * @param bool $shouldFindBody falseの場合は画像だけを探索します。
@@ -407,13 +395,8 @@ final class MimeMessageDecoder
     }
 
     /**
-     * Per RFC 3501's body-fields grammar, body-fld-octets (the IMAP
-     * server's declared byte size for a text/* part, exposed by PHP
-     * as $part->bytes) is a mandatory, always-numeric field for
-     * every such part -- it is never NIL. A missing or non-numeric
-     * value therefore indicates a non-compliant server response
-     * rather than a legitimately size-less part, so it is rejected
-     * here rather than treated as "no declared size, fetch anyway".
+     * RFC 3501では、text/* パートの body-fld-octets（PHPの $part->bytes）は必須の数値。
+     * 欠落や非数値は仕様に反するIMAP応答として扱い、本文の取得へ進まない。
      */
     private function assertDeclaredSizeWithinLimit(
         mixed $declaredBytes,

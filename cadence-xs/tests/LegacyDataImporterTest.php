@@ -46,11 +46,7 @@ final class LegacyDataImporterTest extends TestCase
     }
 
     /**
-     * The example fixtures below always contain 2 dating rows and 2
-     * mail_api rows (1 enabled with a channel, 1 with a null channel).
-     * The expected counts are configured to match, since the
-     * production defaults (4 / 44 / 43 / 1 / 31) are specific to
-     * the real legacy dataset confirmed for Issue #15.
+     * 期待件数には本番の移行データ向けの既定値を使わず、このテストの架空データに合わせる。
      */
     private function createImporter(): LegacyDataImporter
     {
@@ -327,13 +323,8 @@ final class LegacyDataImporterTest extends TestCase
 
     public function testTransactionRollsBackWhenAnInsertFails(): void
     {
-        // Application-level validation already rejects malformed
-        // values (see the channel_map tests below), so to exercise the
-        // rollback path itself, a real database-level failure is
-        // forced by temporarily narrowing mail_api.to_folder. dating
-        // (inserted first) succeeds, and mail_api (inserted second, in
-        // the same transaction) fails, proving the already-inserted
-        // dating rows are rolled back together with it.
+        // 不正値はアプリケーションの検証で弾かれるため、mail_api.to_folder の桁数を一時的に縮める。
+        // 先に追加したdatingの行も、後続のmail_apiの追加失敗と同時にロールバックされることを確認する。
         $this->connection->exec(
             'ALTER TABLE mail_api MODIFY COLUMN to_folder VARCHAR(5) NOT NULL',
         );
@@ -467,10 +458,7 @@ final class LegacyDataImporterTest extends TestCase
             ],
         );
 
-        // The one mail_api row (id 40) references
-        // "example-legacy-channel", whose mapped value is oversized.
-        // It must be excluded from the resolved output, but only with
-        // a matching validation error -- never silently.
+        // チャンネルIDが長すぎて取り込めない行は、検証エラーに残ることを確認する。
         self::assertSame([], $resolved['mail_api']);
         self::assertNotEmpty($resolved['errors']);
         self::assertTrue(
