@@ -7,6 +7,8 @@ namespace Bvlion\CadenceXs\Mail;
 use DOMDocument;
 use DOMElement;
 use Dompdf\Dompdf;
+use Dompdf\FrameDecorator\AbstractFrameDecorator;
+use Dompdf\FrameDecorator\Table;
 use Dompdf\Options;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
@@ -881,6 +883,53 @@ final class HtmlToPdfConverter
             $this->registerJapaneseFont($dompdf);
             $dompdf->loadHtml($html, 'UTF-8');
             $dompdf->setPaper('A4', 'portrait');
+            // Dompdf supplies missing rows and cells inside tables, but does
+            // not supply a missing table around internal table boxes (CSS
+            // 2.1 §17.2.1). Inspect the cascaded display before sizing begins.
+            $dompdf->setCallbacks([[
+                'event' => 'begin_page_reflow',
+                'f' => static function (AbstractFrameDecorator $page): void {
+                    $tableParents = ['table', 'inline-table', ...Table::ROW_GROUPS, 'table-row'];
+                    $tableParts = [...Table::ROW_GROUPS, 'table-row', 'table-cell'];
+                    foreach ($page->get_subtree() as $parent) {
+                        $display = $parent->get_style()->display;
+                        if (!$parent->get_first_child() || in_array($display, $tableParents, true)) {
+                            continue;
+                        }
+
+                        $table = null;
+                        $spaces = [];
+                        foreach (iterator_to_array($parent->get_children()) as $child) {
+                            if (
+                                $table !== null && $child->is_text_node() && !$child->is_pre()
+                                && trim($child->get_node()->nodeValue, " \t\r\n\f") === ''
+                            ) {
+                                $spaces[] = $child;
+                                continue;
+                            }
+
+                            if (!in_array($child->get_style()->display, $tableParts, true)) {
+                                $spaces = [];
+                                $table = null;
+                                continue;
+                            }
+
+                            if ($table === null) {
+                                $table = $parent->create_anonymous_child(
+                                    'table',
+                                    $display === 'inline' ? 'inline-table' : 'table',
+                                );
+                                $parent->insert_child_before($table, $child);
+                            }
+                            foreach ($spaces as $space) {
+                                $parent->remove_child($space);
+                            }
+                            $spaces = [];
+                            $table->append_child($child);
+                        }
+                    }
+                },
+            ]]);
             $dompdf->render();
             $pdf = $dompdf->output();
         } catch (Throwable $exception) {
