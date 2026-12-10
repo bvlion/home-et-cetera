@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace Bvlion\CadenceXs\Tests;
 
 use Bvlion\CadenceXs\Database\ConnectionFactory;
+use PDOException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
 final class DatabaseConnectionTest extends TestCase
 {
-    public function testConnectionFailureDoesNotExposeConfiguration(): void
+    public function testConnectionFailureRetainsTheCauseAndUsesAGenericWrapper(): void
     {
         $configurationValues = [
             '127.0.0.1',
@@ -31,7 +32,7 @@ final class DatabaseConnectionTest extends TestCase
                 'Database connection failed.',
                 $exception->getMessage(),
             );
-            self::assertNull($exception->getPrevious());
+            self::assertInstanceOf(PDOException::class, $exception->getPrevious());
 
             foreach ($configurationValues as $configurationValue) {
                 self::assertStringNotContainsString(

@@ -41,8 +41,8 @@ final class ConnectionFactory
                         "SET time_zone = '+09:00'",
                 ],
             );
-        } catch (PDOException) {
-            throw new RuntimeException('Database connection failed.');
+        } catch (PDOException $exception) {
+            throw new RuntimeException('Database connection failed.', previous: $exception);
         }
     }
 }

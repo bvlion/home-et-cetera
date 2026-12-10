@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Bvlion\CadenceXs\Database\ConnectionFactory;
 
 require_once __DIR__ . '/../vendor/autoload.php';
+require __DIR__ . '/../bootstrap/logging.php';
 
 $configuration = require __DIR__ . '/../bootstrap/config.php';
 $databaseConfiguration = $configuration['database'];

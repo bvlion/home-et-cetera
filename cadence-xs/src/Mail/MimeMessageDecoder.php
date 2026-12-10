@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bvlion\CadenceXs\Mail;
 
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use RuntimeException;
 use stdClass;
 use ValueError;
@@ -32,7 +34,7 @@ final class MimeMessageDecoder
     private const MAX_ENCODED_IMAGE_BYTES = HtmlToPdfConverter::MAX_IMAGE_BYTES
         * 4;
 
-    public function decodeSubject(string $encodedSubject): string
+    public function decodeSubject(string $encodedSubject, LoggerInterface $logger = new NullLogger()): string
     {
         $elements = imap_mime_header_decode($encodedSubject);
 
@@ -62,7 +64,8 @@ final class MimeMessageDecoder
                     'UTF-8',
                     $charset,
                 );
-            } catch (ValueError) {
+            } catch (ValueError $exception) {
+                $logger->warning('Could not decode the mail subject charset.', ['exception' => $exception]);
                 continue;
             }
         }
@@ -77,12 +80,14 @@ final class MimeMessageDecoder
     public function decodeBody(
         stdClass $structure,
         callable $bodyFetcher,
+        LoggerInterface $logger = new NullLogger(),
     ): string {
         $body = $this->findBodyBySubtype(
             $structure,
             (int) ($structure->type ?? -1) === TYPEMULTIPART ? '' : '1',
             $bodyFetcher,
             'PLAIN',
+            logger: $logger,
         );
 
         if ($body === null) {
@@ -102,6 +107,7 @@ final class MimeMessageDecoder
         stdClass $structure,
         callable $bodyFetcher,
         ?array &$inlineImages = null,
+        LoggerInterface $logger = new NullLogger(),
     ): string {
         $totalInlineImageBytes = 0;
         $body = $this->findBodyBySubtype(
@@ -113,6 +119,7 @@ final class MimeMessageDecoder
             HtmlToPdfConverter::MAX_HTML_BYTES,
             $inlineImages,
             $totalInlineImageBytes,
+            logger: $logger,
         );
 
         return $body ?? '';
@@ -141,6 +148,7 @@ final class MimeMessageDecoder
         ?array &$inlineImages = null,
         ?int &$totalInlineImageBytes = null,
         bool $shouldFindBody = true,
+        LoggerInterface $logger = new NullLogger(),
     ): ?string {
         $partType = (int) ($part->type ?? -1);
         $disposition = strtoupper((string) ($part->disposition ?? ''));
@@ -280,6 +288,7 @@ final class MimeMessageDecoder
                     $inlineImages,
                     $totalInlineImageBytes,
                     $foundBody === null,
+                    $logger,
                 );
 
                 if ($body !== null && $foundBody === null) {
@@ -378,7 +387,8 @@ final class MimeMessageDecoder
                     'UTF-8',
                     $charset,
                 );
-            } catch (ValueError) {
+            } catch (ValueError $exception) {
+                $logger->warning('Could not decode the mail body charset.', ['exception' => $exception]);
                 return null;
             }
         }

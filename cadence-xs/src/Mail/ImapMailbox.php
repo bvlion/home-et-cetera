@@ -7,6 +7,8 @@ namespace Bvlion\CadenceXs\Mail;
 use DateTimeImmutable;
 use DateTimeZone;
 use IMAP\Connection;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use RuntimeException;
 
 class ImapMailbox
@@ -22,7 +24,8 @@ class ImapMailbox
         private string $host,
         private int $port,
         private string $username,
-        private string $password,
+        #[\SensitiveParameter] private string $password,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
         $this->mailbox = sprintf(
             '{%s:%d/imap/ssl}%s',
@@ -33,7 +36,6 @@ class ImapMailbox
     }
 
     public function connect(
-        bool $shouldIncludeDiagnostics = false,
         bool $shouldUseReadOnly = true,
     ): void {
         imap_errors();
@@ -48,80 +50,12 @@ class ImapMailbox
         );
 
         if ($connection === false) {
-            $errors = imap_errors();
-            $alerts = imap_alerts();
-
-            imap_errors();
-            imap_alerts();
-
-            if ($shouldIncludeDiagnostics) {
-                $diagnostics = [];
-
-                foreach ([$errors, $alerts] as $messages) {
-                    if (!is_array($messages)) {
-                        continue;
-                    }
-
-                    foreach ($messages as $message) {
-                        $message = trim((string) $message);
-
-                        if ($message === '') {
-                            continue;
-                        }
-
-                        $safeDiagnostic = match (true) {
-                            preg_match(
-                                '~no such host|name or service not known|'
-                                . 'name resolution|getaddrinfo|'
-                                . 'nodename nor servname~i',
-                                $message,
-                            ) === 1 => 'Host resolution failed.',
-                            preg_match(
-                                '~ssl|tls|certificate|x509~i',
-                                $message,
-                            ) === 1 => 'TLS negotiation or certificate '
-                                . 'validation failed.',
-                            preg_match(
-                                '~auth|login|credential|password|username~i',
-                                $message,
-                            ) === 1 => 'Authentication failed.',
-                            preg_match(
-                                '~timed?\s*out|timeout~i',
-                                $message,
-                            ) === 1 => 'Network connection timed out.',
-                            preg_match(
-                                '~connection refused|refused connection~i',
-                                $message,
-                            ) === 1 => 'Network connection was refused.',
-                            preg_match(
-                                '~network|connect|socket|stream|host~i',
-                                $message,
-                            ) === 1 => 'Network connection failed.',
-                            default => 'IMAP server returned an error.',
-                        };
-
-                        if (
-                            $safeDiagnostic !== ''
-                            && !in_array(
-                                $safeDiagnostic,
-                                $diagnostics,
-                                true,
-                            )
-                        ) {
-                            $diagnostics[] = $safeDiagnostic;
-                        }
-                    }
-                }
-
-                if ($diagnostics !== []) {
-                    throw new RuntimeException(
-                        "IMAP connection failed.\nIMAP diagnostics: "
-                        . implode(' | ', $diagnostics),
-                    );
-                }
+            $diagnostics = implode(' | ', [...(imap_errors() ?: []), ...(imap_alerts() ?: [])]);
+            if ($this->password !== '') {
+                $diagnostics = str_replace($this->password, '[REDACTED]', $diagnostics);
             }
 
-            throw new RuntimeException('IMAP connection failed.');
+            throw new RuntimeException('IMAP connection failed.' . ($diagnostics === '' ? '' : ' ' . $diagnostics));
         }
 
         $this->connection = $connection;
@@ -144,10 +78,11 @@ class ImapMailbox
             || !isset($status->uidvalidity)
             || (int) $status->uidvalidity <= 0
         ) {
-            imap_errors();
-            imap_alerts();
+            $diagnostics = implode(' | ', [...(imap_errors() ?: []), ...(imap_alerts() ?: [])]);
 
-            throw new RuntimeException('IMAP folder reference failed.');
+            throw new RuntimeException(
+                'IMAP folder reference failed.' . ($diagnostics === '' ? '' : ' ' . $diagnostics),
+            );
         }
 
         return (int) $status->uidvalidity;
@@ -165,10 +100,9 @@ class ImapMailbox
         $messageCount = @imap_num_msg($this->connection);
 
         if ($messageCount === false) {
-            imap_errors();
-            imap_alerts();
+            $diagnostics = implode(' | ', [...(imap_errors() ?: []), ...(imap_alerts() ?: [])]);
 
-            throw new RuntimeException('IMAP search failed.');
+            throw new RuntimeException('IMAP search failed.' . ($diagnostics === '' ? '' : ' ' . $diagnostics));
         }
 
         if ($messageCount === 0) {
@@ -182,10 +116,9 @@ class ImapMailbox
         );
 
         if ($messageUids === false) {
-            imap_errors();
-            imap_alerts();
+            $diagnostics = implode(' | ', [...(imap_errors() ?: []), ...(imap_alerts() ?: [])]);
 
-            throw new RuntimeException('IMAP search failed.');
+            throw new RuntimeException('IMAP search failed.' . ($diagnostics === '' ? '' : ' ' . $diagnostics));
         }
 
         $messages = [];
@@ -198,10 +131,9 @@ class ImapMailbox
             );
 
             if ($overview === false || !isset($overview[0])) {
-                imap_errors();
-                imap_alerts();
+                $diagnostics = implode(' | ', [...(imap_errors() ?: []), ...(imap_alerts() ?: [])]);
 
-                throw new RuntimeException('IMAP search failed.');
+                throw new RuntimeException('IMAP search failed.' . ($diagnostics === '' ? '' : ' ' . $diagnostics));
             }
 
             $messages[] = [
@@ -252,29 +184,37 @@ class ImapMailbox
             || !isset($overview[0])
             || $structure === false
         ) {
-            imap_errors();
-            imap_alerts();
+            $diagnostics = implode(' | ', [...(imap_errors() ?: []), ...(imap_alerts() ?: [])]);
 
-            throw new RuntimeException('IMAP message read failed.');
+            throw new RuntimeException('IMAP message read failed.' . ($diagnostics === '' ? '' : ' ' . $diagnostics));
         }
 
-        $bodyFetcher = fn (string $section): string|false => @imap_fetchbody(
-            $this->connection,
-            $uid,
-            $section,
-            FT_UID | FT_PEEK,
-        );
-        $body = $decoder->decodeBody($structure, $bodyFetcher);
+        $bodyFetcher = function (string $section) use ($uid): string|false {
+            $body = @imap_fetchbody($this->connection, $uid, $section, FT_UID | FT_PEEK);
+
+            if ($body === false) {
+                $diagnostics = implode(' | ', [...(imap_errors() ?: []), ...(imap_alerts() ?: [])]);
+
+                $this->logger->warning('IMAP message body fetch failed.', [
+                    'exception' => new RuntimeException($diagnostics),
+                ]);
+            }
+
+            return $body;
+        };
+        $body = $decoder->decodeBody($structure, $bodyFetcher, $this->logger);
         $inlineImages = [];
         $htmlBody = $decoder->decodeHtmlBody(
             $structure,
             $bodyFetcher,
             $inlineImages,
+            $this->logger,
         );
 
         return [
             'subject' => $decoder->decodeSubject(
                 (string) ($overview[0]->subject ?? ''),
+                $this->logger,
             ),
             'body' => $body,
             'html_body' => $htmlBody,
@@ -320,14 +260,14 @@ class ImapMailbox
         );
 
         $updateErrors = imap_errors();
-        imap_alerts();
+        $updateAlerts = imap_alerts();
         $overview = @imap_fetch_overview(
             $this->connection,
             (string) $uid,
             FT_UID,
         );
         $verificationErrors = imap_errors();
-        imap_alerts();
+        $verificationAlerts = imap_alerts();
 
         if (
             is_array($updateErrors)
@@ -336,7 +276,14 @@ class ImapMailbox
             || !isset($overview[0])
             || (int) ($overview[0]->seen ?? 0) !== 1
         ) {
-            throw new RuntimeException('IMAP message update failed.');
+            $diagnostics = implode(' | ', [
+                ...($updateErrors ?: []),
+                ...($updateAlerts ?: []),
+                ...($verificationErrors ?: []),
+                ...($verificationAlerts ?: []),
+            ]);
+
+            throw new RuntimeException('IMAP message update failed.' . ($diagnostics === '' ? '' : ' ' . $diagnostics));
         }
     }
 
@@ -362,29 +309,39 @@ class ImapMailbox
             CP_UID,
         );
         $moveErrors = imap_errors();
-        imap_alerts();
+        $moveAlerts = imap_alerts();
 
         if ($moved === false || is_array($moveErrors)) {
-            throw new RuntimeException('IMAP message move failed.');
+            $diagnostics = implode(' | ', [...($moveErrors ?: []), ...($moveAlerts ?: [])]);
+
+            throw new RuntimeException('IMAP message move failed.' . ($diagnostics === '' ? '' : ' ' . $diagnostics));
         }
 
         @imap_expunge($this->connection);
         $expungeErrors = imap_errors();
-        imap_alerts();
+        $expungeAlerts = imap_alerts();
 
         if (is_array($expungeErrors)) {
-            throw new RuntimeException('IMAP message move failed.');
+            $diagnostics = implode(' | ', [...$expungeErrors, ...($expungeAlerts ?: [])]);
+
+            throw new RuntimeException('IMAP message move failed.' . ($diagnostics === '' ? '' : ' ' . $diagnostics));
         }
     }
 
     public function disconnect(): void
     {
+        $isClosed = true;
         if ($this->connection !== null) {
-            @imap_close($this->connection);
+            $isClosed = @imap_close($this->connection);
             $this->connection = null;
         }
 
-        imap_errors();
-        imap_alerts();
+        $errors = imap_errors();
+        $alerts = imap_alerts();
+        if ($isClosed === false) {
+            $this->logger->warning('IMAP disconnect failed.', [
+                'exception' => new RuntimeException(implode(' | ', [...($errors ?: []), ...($alerts ?: [])])),
+            ]);
+        }
     }
 }

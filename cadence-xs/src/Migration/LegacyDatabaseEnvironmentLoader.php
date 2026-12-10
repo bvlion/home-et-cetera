@@ -51,9 +51,10 @@ final class LegacyDatabaseEnvironmentLoader
 
         try {
             $values = Dotenv::parse($contents);
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
             throw new RuntimeException(
                 'Legacy database environment file could not be parsed.',
+                previous: $exception,
             );
         }
 

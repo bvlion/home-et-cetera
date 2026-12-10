@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Bvlion\CadenceXs\Mail\HtmlToPdfConverter;
 
 require_once __DIR__ . '/../vendor/autoload.php';
+$logger = require __DIR__ . '/../bootstrap/logging.php';
 
 if ($argc < 2 || $argc > 3) {
     fwrite(
@@ -24,9 +25,9 @@ if (!is_string($html)) {
 }
 
 try {
-    $pdf = (new HtmlToPdfConverter())->convert($html);
-} catch (Throwable) {
-    fwrite(STDERR, "HTML to PDF conversion failed.\n");
+    $pdf = (new HtmlToPdfConverter())->convert($html, logger: $logger);
+} catch (Throwable $exception) {
+    $logger->error('HTML to PDF conversion failed.', ['exception' => $exception]);
     exit(1);
 }
 

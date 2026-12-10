@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Bvlion\CadenceXs\Migration;
 
 use Bvlion\CadenceXs\Database\ConnectionFactory;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use Throwable;
 
 final class LegacyDataImporter
@@ -16,6 +18,7 @@ final class LegacyDataImporter
         private int $expectedMailApiEnabledCount = 43,
         private int $expectedMailApiDisabledCount = 1,
         private int $expectedMailApiNullChannelCount = 31,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
@@ -291,7 +294,8 @@ final class LegacyDataImporter
 
             $connection->commit();
             $report['executed'] = true;
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            $this->logger->error('Legacy import transaction failed.', ['exception' => $exception]);
             $connection->rollBack();
             $report['valid'] = false;
             $report['dating_inserted'] = 0;

@@ -7,6 +7,7 @@ use Bvlion\CadenceXs\Migration\LegacyDatabaseEnvironmentLoader;
 use Bvlion\CadenceXs\Migration\LegacyJsonFileWriter;
 
 require_once __DIR__ . '/../vendor/autoload.php';
+$logger = require __DIR__ . '/../bootstrap/logging.php';
 
 const LEGACY_EXPORT_QUERIES = [
     'dating' => <<<'SQL'
@@ -54,7 +55,7 @@ if (
 try {
     $legacyDatabase = (new LegacyDatabaseEnvironmentLoader())->load($envFile);
 } catch (Throwable $exception) {
-    fwrite(STDERR, $exception->getMessage() . "\n");
+    $logger->error('Legacy database settings could not be loaded.', ['exception' => $exception]);
     exit(1);
 }
 
@@ -71,8 +72,8 @@ try {
         ->query(LEGACY_EXPORT_QUERIES[$table])
         ->fetchAll(PDO::FETCH_ASSOC);
     $rowCount = (new LegacyJsonFileWriter())->write($rows, $outputPath);
-} catch (Throwable) {
-    fwrite(STDERR, sprintf("Legacy export failed: %s.\n", $table));
+} catch (Throwable $exception) {
+    $logger->error('Legacy export failed.', ['table' => $table, 'exception' => $exception]);
     exit(1);
 }
 

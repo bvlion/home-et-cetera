@@ -7,6 +7,7 @@ use Bvlion\CadenceXs\Migration\LegacyDataFileDecoder;
 use Bvlion\CadenceXs\Migration\LegacyDataImporter;
 
 require_once __DIR__ . '/../vendor/autoload.php';
+$logger = require __DIR__ . '/../bootstrap/logging.php';
 
 $readFile = static function (string $path): string {
     $contents = file_get_contents($path);
@@ -103,21 +104,25 @@ try {
     $datingDecoded = $decoder->decodeRowListFile(
         'dating.json',
         $readFile($datingPath),
+        $logger,
     );
     $mailApiDecoded = $decoder->decodeRowListFile(
         'mail_api.json',
         $readFile($mailApiPath),
+        $logger,
     );
     $settingsDecoded = $decoder->decodeObjectFile(
         'migration-settings.json',
         $readFile($settingsPath),
+        $logger,
     );
     $channelMapDecoded = $decoder->decodeObjectFile(
         'channel_map.json',
         $readFile($channelMapPath),
+        $logger,
     );
-} catch (Throwable) {
-    fwrite(STDERR, "Input files could not be read.\n");
+} catch (Throwable $exception) {
+    $logger->error('Input files could not be read.', ['exception' => $exception]);
     exit(1);
 }
 
@@ -138,13 +143,16 @@ if ($decodeErrors !== []) {
 
 $configuration = require __DIR__ . '/../bootstrap/config.php';
 $databaseConfiguration = $configuration['database'];
-$importer = new LegacyDataImporter(new ConnectionFactory(
-    $databaseConfiguration['host'],
-    $databaseConfiguration['port'],
-    $databaseConfiguration['name'],
-    $databaseConfiguration['user'],
-    $databaseConfiguration['password'],
-));
+$importer = new LegacyDataImporter(
+    new ConnectionFactory(
+        $databaseConfiguration['host'],
+        $databaseConfiguration['port'],
+        $databaseConfiguration['name'],
+        $databaseConfiguration['user'],
+        $databaseConfiguration['password'],
+    ),
+    logger: $logger,
+);
 
 $report = $importer->import(
     $datingDecoded['rows'],

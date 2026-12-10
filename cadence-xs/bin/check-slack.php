@@ -7,6 +7,7 @@ use Dotenv\Dotenv;
 use GuzzleHttp\Client;
 
 require_once __DIR__ . '/../vendor/autoload.php';
+$logger = require __DIR__ . '/../bootstrap/logging.php';
 
 $dotenv = Dotenv::createImmutable(dirname(__DIR__));
 $dotenv->safeLoad();
@@ -23,6 +24,6 @@ try {
         new Client(),
     ))->run($botToken, $channelId);
 } catch (RuntimeException $exception) {
-    fwrite(STDERR, $exception->getMessage() . "\n");
+    $logger->error('Slack connectivity check failed.', ['exception' => $exception]);
     exit(1);
 }

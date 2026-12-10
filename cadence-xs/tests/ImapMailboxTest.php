@@ -157,7 +157,7 @@ namespace Bvlion\CadenceXs\Tests {
 
     final class ImapMailboxTest extends TestCase
     {
-        public function testManualDiagnosticsRemoveConfigurationValues(): void
+        public function testConnectionFailureKeepsServerDiagnosticsWithoutThePassword(): void
         {
             $GLOBALS['bvlion_batch5_next_imap_errors'] = [
                 'No such host as imap.example.test.',
@@ -176,43 +176,14 @@ namespace Bvlion\CadenceXs\Tests {
             );
 
             try {
-                $mailbox->connect(true);
+                $mailbox->connect();
                 self::fail('RuntimeException was not thrown.');
             } catch (RuntimeException $exception) {
-                self::assertStringStartsWith(
-                    "IMAP connection failed.\nIMAP diagnostics: ",
-                    $exception->getMessage(),
-                );
-                self::assertStringContainsString(
-                    'Host resolution failed.',
-                    $exception->getMessage(),
-                );
-                self::assertStringContainsString(
-                    'TLS negotiation or certificate validation failed.',
-                    $exception->getMessage(),
-                );
-                self::assertStringContainsString(
-                    'Authentication failed.',
-                    $exception->getMessage(),
-                );
-                self::assertStringContainsString(
-                    'IMAP server returned an error.',
-                    $exception->getMessage(),
-                );
-                self::assertStringNotContainsString(
-                    'imap.example.test',
-                    $exception->getMessage(),
-                );
-                self::assertStringNotContainsString(
-                    'user@example.test',
-                    $exception->getMessage(),
-                );
-                self::assertStringNotContainsString(
-                    'example-password',
-                    $exception->getMessage(),
-                );
-                self::assertStringNotContainsString(
-                    'example-token',
+                self::assertSame(
+                    'IMAP connection failed. No such host as imap.example.test. | '
+                    . 'TLS certificate failure for imap.example.test with password=[REDACTED]. | '
+                    . 'Unexpected server text with token=example-token. | '
+                    . 'Authentication failed for user@example.test.',
                     $exception->getMessage(),
                 );
             }
@@ -233,48 +204,11 @@ namespace Bvlion\CadenceXs\Tests {
             );
 
             try {
-                $mailbox->connect(true);
-                self::fail('RuntimeException was not thrown.');
-            } catch (RuntimeException $exception) {
-                self::assertSame(
-                    'IMAP connection failed.',
-                    $exception->getMessage(),
-                );
-            }
-        }
-
-        public function testNormalConnectionFailureDoesNotExposeDiagnostics(): void
-        {
-            $GLOBALS['bvlion_batch5_next_imap_errors'] = [
-                'Unable to connect to imap.example.test for '
-                . 'user@example.test with password=example-password.',
-            ];
-            $GLOBALS['bvlion_batch5_next_imap_alerts'] = false;
-            $mailbox = new ImapMailbox(
-                'imap.example.test',
-                993,
-                'user@example.test',
-                'example-password',
-            );
-
-            try {
                 $mailbox->connect();
                 self::fail('RuntimeException was not thrown.');
             } catch (RuntimeException $exception) {
                 self::assertSame(
                     'IMAP connection failed.',
-                    $exception->getMessage(),
-                );
-                self::assertStringNotContainsString(
-                    'imap.example.test',
-                    $exception->getMessage(),
-                );
-                self::assertStringNotContainsString(
-                    'user@example.test',
-                    $exception->getMessage(),
-                );
-                self::assertStringNotContainsString(
-                    'example-password',
                     $exception->getMessage(),
                 );
             }
@@ -342,13 +276,13 @@ namespace Bvlion\CadenceXs\Tests {
                 'user@example.test',
                 'example-password',
             );
-            $mailbox->connect(false, false);
+            $mailbox->connect(false);
 
             try {
                 $mailbox->moveMessage(101, 'ExampleArchive');
                 self::fail('RuntimeException was not thrown.');
             } catch (RuntimeException $exception) {
-                self::assertSame(
+                self::assertStringStartsWith(
                     'IMAP message move failed.',
                     $exception->getMessage(),
                 );
@@ -378,13 +312,13 @@ namespace Bvlion\CadenceXs\Tests {
                 'user@example.test',
                 'example-password',
             );
-            $mailbox->connect(false, false);
+            $mailbox->connect(false);
 
             try {
                 $mailbox->moveMessage(101, 'ExampleArchive');
                 self::fail('RuntimeException was not thrown.');
             } catch (RuntimeException $exception) {
-                self::assertSame(
+                self::assertStringStartsWith(
                     'IMAP message move failed.',
                     $exception->getMessage(),
                 );
@@ -416,13 +350,13 @@ namespace Bvlion\CadenceXs\Tests {
                 'user@example.test',
                 'example-password',
             );
-            $mailbox->connect(false, false);
+            $mailbox->connect(false);
 
             try {
                 $mailbox->moveMessage(101, 'ExampleArchive');
                 self::fail('RuntimeException was not thrown.');
             } catch (RuntimeException $exception) {
-                self::assertSame(
+                self::assertStringStartsWith(
                     'IMAP message move failed.',
                     $exception->getMessage(),
                 );
@@ -460,7 +394,7 @@ namespace Bvlion\CadenceXs\Tests {
                 'user@example.test',
                 'example-password',
             );
-            $mailbox->connect(false, false);
+            $mailbox->connect(false);
             $GLOBALS['bvlion_batch5_imap_errors'] = [
                 'Example stale error.',
             ];
@@ -507,7 +441,7 @@ namespace Bvlion\CadenceXs\Tests {
                 'user@example.test',
                 'example-password',
             );
-            $mailbox->connect(false, false);
+            $mailbox->connect(false);
 
             try {
                 $mailbox->moveMessage(101, '日本語フォルダ');
@@ -552,7 +486,7 @@ namespace Bvlion\CadenceXs\Tests {
                 'user@example.test',
                 'example-password',
             );
-            $mailbox->connect(false, false);
+            $mailbox->connect(false);
 
             try {
                 $result = $mailbox->readMessage(
@@ -602,7 +536,7 @@ namespace Bvlion\CadenceXs\Tests {
                 'user@example.test',
                 'example-password',
             );
-            $mailbox->connect(false, false);
+            $mailbox->connect(false);
 
             try {
                 $result = $mailbox->readMessage(
@@ -644,7 +578,7 @@ namespace Bvlion\CadenceXs\Tests {
                 'user@example.test',
                 'example-password',
             );
-            $mailbox->connect(false, false);
+            $mailbox->connect(false);
 
             try {
                 $result = $mailbox->readMessage(
@@ -680,7 +614,7 @@ namespace Bvlion\CadenceXs\Tests {
                 'user@example.test',
                 'example-password',
             );
-            $mailbox->connect(false, false);
+            $mailbox->connect(false);
 
             try {
                 $result = $mailbox->readMessage(

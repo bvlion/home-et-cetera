@@ -14,6 +14,8 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response;
+use Monolog\Handler\TestHandler;
+use Monolog\Logger;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -926,56 +928,24 @@ PHP,
 
     public function testLogsReasonWithoutSourceForFailedHttpImage(): void
     {
-        $logPath = tempnam(sys_get_temp_dir(), 'cadence-xs-image-failure-log-');
-        self::assertIsString($logPath);
-        $previousErrorLog = ini_get('error_log');
-
-        try {
-            ini_set('error_log', $logPath);
-
-            (new HtmlToPdfConverter())->convert(
-                '<html><body><img src="https://images.example.test/missing.png?token=example-private-token">'
-                    . '</body></html>',
-                [],
-                new Client([
-                    'handler' => new MockHandler([
-                        new Response(503, ['Content-Type' => 'image/png']),
-                    ]),
+        $logHandler = new TestHandler();
+        (new HtmlToPdfConverter())->convert(
+            '<html><body><img src="https://images.example.test/missing.png?token=example-private-token">'
+                . '</body></html>',
+            [],
+            new Client([
+                'handler' => new MockHandler([
+                    new Response(503, ['Content-Type' => 'image/png']),
                 ]),
-                static fn (string $host): array => ['93.184.216.34'],
-            );
+            ]),
+            static fn (string $host): array => ['93.184.216.34'],
+            new Logger('test', [$logHandler]),
+        );
 
-            $logContent = file_get_contents($logPath);
-            self::assertIsString($logContent);
-            self::assertStringContainsString(
-                '"event":"pdf_image_failed"',
-                $logContent,
-            );
-            self::assertStringNotContainsString('"src"', $logContent);
-            self::assertStringNotContainsString('images.example.test', $logContent);
-            self::assertStringNotContainsString('example-private-token', $logContent);
-            self::assertStringContainsString(
-                '"failure_reason":"http_status"',
-                $logContent,
-            );
-            self::assertStringNotContainsString('"resolved_ips"', $logContent);
-            self::assertStringNotContainsString('"status"', $logContent);
-            self::assertStringNotContainsString(
-                '"response_content_type"',
-                $logContent,
-            );
-            self::assertStringNotContainsString(
-                '"exception_message"',
-                $logContent,
-            );
-            self::assertStringNotContainsString('"subject"', $logContent);
-        } finally {
-            ini_set(
-                'error_log',
-                is_string($previousErrorLog) ? $previousErrorLog : '',
-            );
-            @unlink($logPath);
-        }
+        $records = $logHandler->getRecords();
+        self::assertCount(1, $records);
+        self::assertSame('Image request returned HTTP 503.', $records[0]->message);
+        self::assertSame([], $records[0]->context);
     }
 
     public function testRejectsOversizedImageFromContentLength(): void

@@ -78,7 +78,10 @@ set -euo pipefail
 PHP_BIN=/usr/bin/php8.5
 cd "$app_directory"
 "$PHP_BIN" "$DEPLOY_COMPOSER_PATH" install --no-dev --optimize-autoloader --classmap-authoritative
-"$PHP_BIN" bin/migrate.php
+if ! "$PHP_BIN" -d display_errors=0 bin/migrate.php 2>/dev/null; then
+    echo 'Database migration failed. See the private cadence-xs and PHP logs on the server.' >&2
+    exit 1
+fi
 cp public/.htaccess "$DEPLOY_PUBLIC_PATH/.htaccess"
 REMOTE
 } | ssh -F "$ssh_config" cadence-xs-deploy bash -s
