@@ -19,3 +19,8 @@ PHPの要求は`composer.json`の`^8.5`です。必要な拡張はcurl、DOM、G
 - `DEPLOY_PATH`で指定する公開領域外の親ディレクトリに`cadence-xs/`を配備します。アプリ、`.env`、依存関係はその配下に置きます。
 - `public_html/index.php`はアプリの`public/index.php`を指すシンボリックリンクです。`public_html/.htaccess`は配備時にコピーする通常ファイルです。ApacheのRewriteで認証ヘッダーをPHPへ転送します。
 - ソースの取得はGitHub Actionsで行います。XServerでは既存の専用Composerと`bin/migrate.php`を実行します。 [本番デプロイ手順](../README.md#本番デプロイ)
+
+## エラーログ
+
+- PHP標準のエラーログに加え、公開範囲外の `<DEPLOY_PATH>/cadence-xs-logs/error-YYYY-MM-DD.log` にも日本時間の日付単位で保存します。
+- 専用ログは `rsync` の同期先 `<DEPLOY_PATH>/cadence-xs/` の外にあり、配備・切り戻しの影響を受けません。実行ユーザーが `cadence-xs-logs/` を作成して書き込める権限を確保します。 [ログの確認と保持期間](../README.md#運用時の確認)

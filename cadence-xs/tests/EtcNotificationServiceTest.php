@@ -14,9 +14,13 @@ use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
+use Monolog\Handler\TestHandler;
+use Monolog\Logger;
 use PDO;
+use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Slim\Psr7\Factory\ServerRequestFactory;
 
 final class EtcNotificationServiceTest extends TestCase
 {
@@ -94,6 +98,39 @@ final class EtcNotificationServiceTest extends TestCase
         $this->assertSlackPosts($this->newDetails);
         $this->assertEtcCsvRequested();
         $this->assertExecutionLog($result);
+    }
+
+    public function testEtcApiReturnsOnlyTheResultAndPreservesTheExecutionHistory(): void
+    {
+        $previousErrorChannel = $_ENV['ETC_SLACK_ERROR_CHANNEL_ID'] ?? null;
+        $_ENV['ETC_SLACK_ERROR_CHANNEL_ID'] = '';
+        try {
+            $logHandler = new TestHandler();
+            $logger = new Logger('test', [$logHandler]);
+            $app = require __DIR__ . '/../bootstrap/app.php';
+            $request = (new ServerRequestFactory())
+                ->createServerRequest('POST', '/api/etc/notify')
+                ->withHeader('Authorization', 'Bearer ' . $_ENV['SCHEDULER_BEARER_TOKEN']);
+
+            $response = $app->handle($request);
+
+            self::assertSame(500, $response->getStatusCode());
+            self::assertSame('{"success":false}', (string) $response->getBody());
+            $this->assertExecutionLog(
+                [
+                    'success' => false,
+                    'failure_reason' => 'history_read 利用明細ハッシュが登録されていません。',
+                    'notification_error' => 'Slackエラー通知の設定を確認できませんでした。',
+                ],
+                hasAcquiredCsv: false,
+            );
+        } finally {
+            if ($previousErrorChannel === null) {
+                unset($_ENV['ETC_SLACK_ERROR_CHANNEL_ID']);
+            } else {
+                $_ENV['ETC_SLACK_ERROR_CHANNEL_ID'] = $previousErrorChannel;
+            }
+        }
     }
 
     public function testUpdatesAnExistingHistoryEntryWhenItsHashReappears(): void
@@ -229,7 +266,11 @@ final class EtcNotificationServiceTest extends TestCase
     {
         $this->seedHistory();
         $historyBefore = $this->notificationHistory();
-        $service = $this->createService(databasePassword: 'incorrect-example-password');
+        $logHandler = new TestHandler();
+        $service = $this->createService(
+            databasePassword: 'incorrect-example-password',
+            logHandler: $logHandler,
+        );
         $result = $service->run();
 
         $failure = 'データベースに接続できませんでした。';
@@ -238,6 +279,9 @@ final class EtcNotificationServiceTest extends TestCase
         $this->assertSlackPosts(errorReasons: [$failure]);
         self::assertCount(0, $this->etcRequests);
         $this->assertRetainedLogsOnly(2);
+        $records = $logHandler->getRecords();
+        self::assertCount(1, $records);
+        self::assertInstanceOf(PDOException::class, $records[0]->context['exception']->getPrevious());
     }
 
     public function testCheckModeDoesNotPostOnDatabaseConnectionFailure(): void
@@ -463,6 +507,7 @@ final class EtcNotificationServiceTest extends TestCase
     private function createService(
         array $settings = [],
         string $databasePassword = self::DATABASE_PASSWORD,
+        ?TestHandler $logHandler = null,
     ): EtcNotificationService {
         $etcTransport = HandlerStack::create($this->etcHandler);
         $etcTransport->push(Middleware::history($this->etcRequests));
@@ -474,6 +519,7 @@ final class EtcNotificationServiceTest extends TestCase
             new EtcCsvClient(new Client(['handler' => $etcTransport])),
             new SlackClient(new Client(['handler' => $slackTransport]), 'example-token'),
             $settings + self::SETTINGS,
+            new Logger('test', [$logHandler ?? new TestHandler()]),
         );
     }
 

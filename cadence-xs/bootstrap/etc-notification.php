@@ -36,4 +36,5 @@ return new EtcNotificationService(
     new EtcCsvClient(new Client()),
     new SlackClient(new Client(), $configuration['slack']['bot_token']),
     $etcSettings,
+    $logger,
 );

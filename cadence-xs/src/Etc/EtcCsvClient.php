@@ -62,8 +62,8 @@ final class EtcCsvClient
                                 'timeout' => self::REQUEST_TIMEOUT_SECONDS,
                             ],
                         );
-                    } catch (Throwable) {
-                        throw new UnexpectedValueException('HTTP通信に失敗しました。');
+                    } catch (Throwable $exception) {
+                        throw new UnexpectedValueException('HTTP通信に失敗しました。', previous: $exception);
                     }
                     $status = $response->getStatusCode();
                     if ($status === 200) {
@@ -343,10 +343,13 @@ final class EtcCsvClient
                     $postFields = implode('&', $fields);
                 }
             }
-        } catch (UnexpectedValueException $error) {
-            throw new UnexpectedValueException($stage . ' ' . $error->getMessage());
-        } catch (Throwable) {
-            throw new UnexpectedValueException($stage . ' 通信または画面の処理で予期しないエラーが発生しました。');
+        } catch (UnexpectedValueException $exception) {
+            throw new UnexpectedValueException($stage . ' ' . $exception->getMessage(), previous: $exception);
+        } catch (Throwable $exception) {
+            throw new UnexpectedValueException(
+                $stage . ' 通信または画面の処理で予期しないエラーが発生しました。',
+                previous: $exception,
+            );
         }
 
         throw new UnexpectedValueException('利用明細CSVを取得できませんでした。');

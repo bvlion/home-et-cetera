@@ -8,6 +8,8 @@ use Bvlion\CadenceXs\Database\ConnectionFactory;
 use Bvlion\CadenceXs\Slack\SlackClient;
 use DateTimeImmutable;
 use DateTimeZone;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use Throwable;
 use UnexpectedValueException;
 
@@ -19,6 +21,7 @@ final class EtcNotificationService
         private EtcCsvClient $csvClient,
         private SlackClient $slackClient,
         private array $settings,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
@@ -92,17 +95,18 @@ final class EtcNotificationService
                     $repository->recordHash($difference['latestHash']);
                 }
             }
-        } catch (UnexpectedValueException $exception) {
-            $failureReason = $stage . ' ' . $exception->getMessage();
-        } catch (Throwable) {
-            $failureReason = match ($stage) {
-                'database_connection' => 'データベースに接続できませんでした。',
-                'execution_log' => '期限切れの実行ログを削除できませんでした。',
-                'history_read' => '利用明細ハッシュを読み込めませんでした。',
-                'slack' => 'Slack通知の成功を確認できませんでした。',
-                'history_write' => 'Slack通知後に利用明細ハッシュを保存できませんでした。',
-                default => $stage . ' 予期しないエラーが発生しました。',
-            };
+        } catch (Throwable $exception) {
+            $this->logger->error('ETC通知の処理に失敗しました。', ['exception' => $exception]);
+            $failureReason = $exception instanceof UnexpectedValueException
+                ? $stage . ' ' . $exception->getMessage()
+                : match ($stage) {
+                    'database_connection' => 'データベースに接続できませんでした。',
+                    'execution_log' => '期限切れの実行ログを削除できませんでした。',
+                    'history_read' => '利用明細ハッシュを読み込めませんでした。',
+                    'slack' => 'Slack通知の成功を確認できませんでした。',
+                    'history_write' => 'Slack通知後に利用明細ハッシュを保存できませんでした。',
+                    default => $stage . ' 予期しないエラーが発生しました。',
+                };
         }
 
         $notificationError = !$shouldCheck && $failureReason !== null
@@ -119,8 +123,9 @@ final class EtcNotificationService
                     $notificationError,
                     intdiv(hrtime(true) - $startedNanoseconds, 1_000_000),
                 );
-            } catch (Throwable) {
+            } catch (Throwable $exception) {
                 $logFailureReason = '実行ログを完了できませんでした。';
+                $this->logger->error($logFailureReason, ['exception' => $exception]);
                 $failureReason ??= $logFailureReason;
                 if (!$shouldCheck) {
                     $notificationError = $this->notifyError($logFailureReason, $isErrorNotificationConfigured)
@@ -149,7 +154,8 @@ final class EtcNotificationService
                 $this->settings['ETC_SLACK_USERNAME'],
                 $this->settings['ETC_SLACK_ERROR_ICON_URL'],
             );
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            $this->logger->error('Slackエラー通知に失敗しました。', ['exception' => $exception]);
             return 'Slackエラー通知の成功を確認できませんでした。';
         }
 

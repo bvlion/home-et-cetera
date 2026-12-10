@@ -59,42 +59,7 @@ Slack投稿に成功してから、メールを既読にして移動します。
 
 PDFには同梱のIPAexゴシックを使用し、本文内のCID画像を埋め込みます。HTMLの上限は5,000,000バイトで、超過したメールは失敗として扱います。外部画像の取得は公開IPアドレスのHTTP(S)に限り、リダイレクトは最大3回で、各接続先を検証します。画像ごとの接続タイムアウトは3秒、取得全体は10秒です。取得対象はGIF・JPEG・PNG・WebPで、1枚2,000,000バイト、メール全体4,000,000バイトが上限です。取得できない画像があってもPDFの生成を継続します。
 
-処理結果はHTTP 200のJSONで返します。失敗したメールがある場合は`success`が`false`となり、`failure_count`に件数を返します。定期実行側で同じリクエストのレスポンス本文を確認すると、`failure_details`から失敗箇所（`stage`）と理由（`reason`）ごとの`count`を確認できます。`count`の合計は`failure_count`と一致し、失敗がなければ`failure_details`は空配列になります。
-
-```json
-{
-  "success": false,
-  "failure_count": 3,
-  "failure_details": [
-    {"stage": "mail_read", "reason": "body_fetch_failed", "count": 1},
-    {"stage": "slack_post", "reason": "channel_not_found", "count": 2}
-  ]
-}
-```
-
-| `stage` | 失敗箇所 |
-| --- | --- |
-| `history_read` | 処理履歴の取得 |
-| `mail_read` | メールの取得・解析 |
-| `slack_display_data`、`slack_display_name` | Slack表示設定の確認・表示名の整形 |
-| `pdf_generation` | PDF生成 |
-| `pdf_font_registration` | PDFの日本語フォント登録 |
-| `pdf_html_load` | DompdfへのHTML読み込み |
-| `pdf_render` | PDFの用紙設定・レンダリング |
-| `pdf_output` | PDFバイナリの生成 |
-| `slack_post` | Slackへのテキスト投稿 |
-| `slack_upload_url`、`slack_file_upload`、`slack_file_share` | Slackのアップロード先取得・PDF送信・共有 |
-| `history_record_slack_post` | Slack投稿済み履歴の保存 |
-| `mail_mark_seen`、`mail_move` | メールの既読化・移動 |
-| `history_mark_completed` | 完了履歴の保存 |
-
-PDF変換で失敗した場合は、同じレスポンスの `failure_details` でPDFの各工程の `stage` と `reason` を確認します。たとえば `pdf_font_registration / font_registration_rejected` はDompdfがフォントを登録できずフォント一覧にも存在しない場合、`pdf_render / parent_table_missing` はセルや行の親テーブルが見つからない場合、`pdf_output / empty_output` は出力が空の場合です。既知の失敗に該当しない例外は `dompdf_exception` や `unexpected_throwable` などの固定コードで確認できます。
-
-Slack APIが`channel_not_found`や`missing_scope`など許可リストにある理由コードを返すと、そのコードを確認できます。許可リストにないエラーには`api_request_failed`、HTTPエラーには理由コードがない場合に`http_429`などの固定形式、応答がない場合には`request_failed`を返します。診断情報に件名、本文、送信者、チャンネルID、認証情報、外部応答や例外の原文は含まれません。 [Slack投稿](https://docs.slack.dev/reference/methods/chat.postMessage/) · [アップロード先取得](https://docs.slack.dev/reference/methods/files.getUploadURLExternal/) · [ファイル共有](https://docs.slack.dev/reference/methods/files.completeUploadExternal/)
-
-HTTP 500の場合は、該当時刻のPHPエラーログで`cadence-xs mail processing failed at`を検索します。その直後に`rule_read`（ルールの取得）、`mailbox_connect`（IMAP接続）、`mailbox_reference`（メールボックスの参照）、`mail_search`（メール一覧の取得）などの失敗箇所が記録されます。
-
-画像の取得などに失敗してPDFの生成を継続した場合は、PHPエラーログの`pdf_image_failed`で理由コードを確認できます。
+処理結果はHTTP 200のJSONで返します。個別メールの処理に失敗した場合は`success`が`false`となり、`failure_count`に件数を返します。ルールの取得やIMAP接続など、処理全体が中断した場合はHTTP 500を返します。原因は実行時刻を手がかりに[エラーログ](#運用時の確認)で確認します。
 
 ### 記念日通知
 
@@ -108,9 +73,9 @@ HTTP 500の場合は、該当時刻のPHPエラーログで`cadence-xs mail proc
 
 通常実行ではCSVを逆順に読み、最新ハッシュと一致する手前までを新着とします。一致する明細がなければ、取得範囲全体が通知対象です。新着があれば1件にまとめて投稿し、Slackの成功応答を確認してからハッシュと通知日時を保存します。Slackの受領が不明な場合や履歴の保存に失敗した場合は、次回に同じ明細が通知されることがあります。
 
-通常実行でCSVの取得・解析、新着投稿、DB処理に失敗した場合は、設定済みのエラー通知先への投稿を試行します。APIは成功時にHTTP 200、失敗時にHTTP 500を返します。`failure_reason`は処理の失敗理由、`notification_error`はエラー通知自体の失敗理由です。
+通常実行でCSVの取得・解析、新着投稿、DB処理に失敗した場合は、設定済みのエラー通知先への投稿を試行します。APIは成功時にHTTP 200と`{"success":true}`、失敗時にHTTP 500と`{"success":false}`を返します。
 
-通常実行と確認モードの結果は`etc_execution_log`に記録します。項目はUTCの開始日時、CSV取得・解析の成否、終了コード、機密情報を除いた失敗理由、所要時間です。90日を過ぎた実行ログは次の実行時に削除し、ハッシュ履歴は保持します。
+通常実行と確認モードの結果は`etc_execution_log`に記録します。項目はUTCの開始日時、CSV取得・解析の成否、終了コード、処理とエラー通知の要約、所要時間です。詳しい原因はエラーログで確認できます。90日を過ぎた実行ログは次の実行時に削除し、ハッシュ履歴は保持します。
 
 #### ETC専用の環境変数
 
@@ -222,11 +187,19 @@ bin/check-deploy-connectivity.sh 'https://<domain>'
 
 Dockerで外部サービスを確認する場合は、上記の`/usr/bin/php8.5`を`docker compose run --rm --no-deps app php`に置き換えます。
 
-認証ヘッダーの転送を手動で確認する場合は、対象処理が通知やメール移動を起こさない状態で、正しいBearer Tokenを付与してAPIを呼び出します。該当する記念日がない場合はHTTP 204、有効なメール処理ルールがない場合はHTTP 200と`{"success":true,"failure_count":0,"failure_details":[]}`が返ります。
+認証ヘッダーの転送を手動で確認する場合は、対象処理が通知やメール移動を起こさない状態で、正しいBearer Tokenを付与してAPIを呼び出します。該当する記念日がない場合はHTTP 204、有効なメール処理ルールがない場合はHTTP 200と`{"success":true,"failure_count":0}`が返ります。
 
 ### 運用時の確認
 
-- HTTPアクセスやPHPのエラーはXServerのアクセスログ・エラーログで確認します。ETCの実行結果は`etc_execution_log`で確認します。
+- 障害時は定期実行やCLIの実行時刻を基に、PHPの標準エラーログか `<deploy-directory>/cadence-xs-logs/error-YYYY-MM-DD.log` を確認します。例外の種類、メッセージ、発生箇所、スタックトレース、元の例外が記録されます。CLIでは標準エラーにも同じ情報が出ます。
+- 専用ログは日本時間の日付で分け、当日を含む30日分を保持します。ディレクトリの権限は `0700`、ログファイルは `0600` です。ログはソースの同期先とWebの公開領域の外にあるため、配備や切り戻しを行っても保持されます。
+- 期限を過ぎた専用ログはAPI・CLIの起動時に削除します。アプリが稼働しない日も削除するには、本番の作業ディレクトリを `<app-directory>` に設定し、サーバーのcronで次のコマンドを毎日実行します。
+
+  ```shell
+  /usr/bin/php8.5 -r 'require "vendor/autoload.php"; require "bootstrap/logging.php";'
+  ```
+
+- HTTPアクセスはXServerのアクセスログ、ETCの実行結果は `etc_execution_log` で確認します。
 - 保存したHTMLメールを確認用にPDFへ変換できます。実メールや生成物は非公開で管理します。
 
   ```shell

@@ -159,21 +159,16 @@ final class ImapConnectivityCheckCommandTest extends TestCase
         $mailbox
             ->expects(self::once())
             ->method('connect')
-            ->with(true)
             ->willThrowException(
                 new RuntimeException(
-                    "IMAP connection failed.\n"
-                    . 'IMAP diagnostics: TLS negotiation or certificate '
-                    . 'validation failed.',
+                    'IMAP connection failed. Certificate expired.',
                 ),
             );
         $mailbox->expects(self::once())->method('disconnect');
 
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage(
-            "IMAP connection failed.\n"
-            . 'IMAP diagnostics: TLS negotiation or certificate '
-            . 'validation failed.',
+            'IMAP connection failed. Certificate expired.',
         );
 
         (new ImapConnectivityCheckCommand())->run(
@@ -213,16 +208,12 @@ final class ImapConnectivityCheckCommandTest extends TestCase
 
         self::assertSame(1, $exitCode);
         self::assertSame('', $standardOutput);
-        self::assertStringStartsWith(
-            "IMAP connection failed.\nIMAP diagnostics: ",
+        self::assertStringContainsString(
+            'IMAP connection failed.',
             $standardError,
         );
-        self::assertStringNotContainsString(
+        self::assertStringContainsString(
             'imap.example.invalid',
-            $standardError,
-        );
-        self::assertStringNotContainsString(
-            'user@example.test',
             $standardError,
         );
         self::assertStringNotContainsString(
@@ -236,8 +227,7 @@ final class ImapConnectivityCheckCommandTest extends TestCase
         $mailbox = $this->createMock(ImapMailbox::class);
         $mailbox
             ->expects(self::once())
-            ->method('connect')
-            ->with(true);
+            ->method('connect');
         $mailbox
             ->expects(self::once())
             ->method('getUidValidity')

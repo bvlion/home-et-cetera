@@ -18,6 +18,8 @@ use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
+use Monolog\Handler\TestHandler;
+use Monolog\Logger;
 use PDOException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -49,7 +51,7 @@ final class MailProcessingServiceTest extends TestCase
         $mailbox
             ->expects(self::once())
             ->method('connect')
-            ->with(false, false);
+            ->with(false);
         $mailbox
             ->expects(self::once())
             ->method('getUidValidity')
@@ -130,7 +132,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $result,
         );
         self::assertCount(1, $requestHistory);
@@ -212,7 +214,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $result,
         );
         $payload = json_decode(
@@ -307,7 +309,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $result,
         );
         $payload = json_decode(
@@ -378,9 +380,6 @@ final class MailProcessingServiceTest extends TestCase
             [
                 'success' => false,
                 'failure_count' => 1,
-                'failure_details' => [
-                    ['stage' => 'slack_display_data', 'reason' => 'display_data_missing', 'count' => 1],
-                ],
             ],
             $service->process(),
         );
@@ -413,7 +412,7 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $service->process(),
         );
         self::assertCount(0, $requestHistory);
@@ -460,13 +459,13 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $service->process(),
         );
         self::assertCount(0, $requestHistory);
     }
 
-    public function testMailSearchFailureLogsOnlyStageAndRethrows(): void
+    public function testMailSearchFailureRethrowsOriginalForTheErrorHandler(): void
     {
         $mailRuleRepository = $this->createStub(MailRuleRepository::class);
         $mailRuleRepository->method('findEnabledRules')->willReturn([
@@ -492,22 +491,11 @@ final class MailProcessingServiceTest extends TestCase
             new SlackClient(new Client(['handler' => new MockHandler()]), 'example-token'),
             'example-mailbox',
         );
-        $logPath = tempnam(sys_get_temp_dir(), 'cadence-xs-test-');
-        self::assertNotFalse($logPath);
-        $previousErrorLog = ini_set('error_log', $logPath);
-
         try {
             $service->process();
             self::fail('メール一覧の取得が失敗しませんでした。');
         } catch (RuntimeException $exception) {
             self::assertSame($failure, $exception);
-            $log = file_get_contents($logPath);
-            self::assertIsString($log);
-            self::assertStringContainsString('cadence-xs mail processing failed at mail_search', $log);
-            self::assertStringNotContainsString($failure->getMessage(), $log);
-        } finally {
-            ini_set('error_log', (string) $previousErrorLog);
-            unlink($logPath);
         }
     }
 
@@ -576,9 +564,6 @@ final class MailProcessingServiceTest extends TestCase
             [
                 'success' => false,
                 'failure_count' => 1,
-                'failure_details' => [
-                    ['stage' => 'slack_post', 'reason' => 'channel_not_found', 'count' => 1],
-                ],
             ],
             $service->process(),
         );
@@ -725,16 +710,7 @@ final class MailProcessingServiceTest extends TestCase
         self::assertSame([
             'success' => false,
             'failure_count' => 7,
-            'failure_details' => [
-                ['stage' => 'mail_read', 'reason' => 'body_fetch_failed', 'count' => 2],
-                ['stage' => 'slack_post', 'reason' => 'channel_not_found', 'count' => 1],
-                ['stage' => 'slack_post', 'reason' => 'api_request_failed', 'count' => 1],
-                ['stage' => 'history_read', 'reason' => 'database_query_failed', 'count' => 1],
-                ['stage' => 'history_record_slack_post', 'reason' => 'database_query_failed', 'count' => 1],
-                ['stage' => 'history_mark_completed', 'reason' => 'database_query_failed', 'count' => 1],
-            ],
         ], $result);
-        self::assertSame($result['failure_count'], array_sum(array_column($result['failure_details'], 'count')));
         self::assertSame([107, 108], $seenUids);
         self::assertSame([107, 108], $movedUids);
         self::assertSame([108], $completedUids);
@@ -820,9 +796,6 @@ final class MailProcessingServiceTest extends TestCase
             [
                 'success' => false,
                 'failure_count' => 1,
-                'failure_details' => [
-                    ['stage' => 'mail_mark_seen', 'reason' => 'operation_failed', 'count' => 1],
-                ],
             ],
             $service->process(),
         );
@@ -899,9 +872,6 @@ final class MailProcessingServiceTest extends TestCase
             [
                 'success' => false,
                 'failure_count' => 1,
-                'failure_details' => [
-                    ['stage' => 'mail_move', 'reason' => 'operation_failed', 'count' => 1],
-                ],
             ],
             $service->process(),
         );
@@ -972,7 +942,7 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $service->process(),
         );
         self::assertCount(0, $requestHistory);
@@ -995,7 +965,7 @@ final class MailProcessingServiceTest extends TestCase
         $mailbox
             ->expects(self::once())
             ->method('connect')
-            ->with(false, false);
+            ->with(false);
         $mailbox
             ->expects(self::once())
             ->method('getUidValidity')
@@ -1054,7 +1024,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $result,
         );
         self::assertCount(0, $requestHistory);
@@ -1127,9 +1097,6 @@ final class MailProcessingServiceTest extends TestCase
             [
                 'success' => false,
                 'failure_count' => 1,
-                'failure_details' => [
-                    ['stage' => 'mail_move', 'reason' => 'operation_failed', 'count' => 1],
-                ],
             ],
             $firstService->process(),
         );
@@ -1176,7 +1143,7 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $secondService->process(),
         );
         self::assertCount(0, $requestHistory);
@@ -1302,7 +1269,7 @@ final class MailProcessingServiceTest extends TestCase
         $result = $service->process();
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $result,
         );
         self::assertCount(3, $requestHistory);
@@ -1411,7 +1378,7 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $service->process(),
         );
         self::assertCount(3, $requestHistory);
@@ -1482,9 +1449,6 @@ final class MailProcessingServiceTest extends TestCase
             [
                 'success' => false,
                 'failure_count' => 1,
-                'failure_details' => [
-                    ['stage' => 'slack_upload_url', 'reason' => 'invalid_auth', 'count' => 1],
-                ],
             ],
             $service->process(),
         );
@@ -1555,13 +1519,13 @@ final class MailProcessingServiceTest extends TestCase
         );
 
         self::assertSame(
-            ['success' => true, 'failure_count' => 0, 'failure_details' => []],
+            ['success' => true, 'failure_count' => 0],
             $service->process(),
         );
         self::assertCount(0, $requestHistory);
     }
 
-    public function testCountsPdfFailuresByStageAndReasonAndContinuesProcessing(): void
+    public function testLogsOriginalPdfFailuresAndContinuesProcessing(): void
     {
         $mailRuleRepository = $this->createStub(MailRuleRepository::class);
         $mailRuleRepository->method('findEnabledRules')->willReturn([
@@ -1685,6 +1649,7 @@ final class MailProcessingServiceTest extends TestCase
         ]);
         $handlerStack = HandlerStack::create($mockHandler);
         $handlerStack->push(Middleware::history($requestHistory));
+        $logHandler = new TestHandler();
         $service = new MailProcessingService(
             $mailRuleRepository,
             $mailbox,
@@ -1696,6 +1661,7 @@ final class MailProcessingServiceTest extends TestCase
                 'xoxb-example-bot-token',
             ),
             'example-mailbox',
+            new Logger('test', [$logHandler]),
         );
 
         $result = $service->process();
@@ -1703,18 +1669,16 @@ final class MailProcessingServiceTest extends TestCase
             [
                 'success' => false,
                 'failure_count' => 4,
-                'failure_details' => [
-                    ['stage' => 'pdf_generation', 'reason' => 'html_too_large', 'count' => 1],
-                    ['stage' => 'pdf_render', 'reason' => 'parent_table_missing', 'count' => 2],
-                    ['stage' => 'pdf_render', 'reason' => 'table_frame_missing', 'count' => 1],
-                ],
             ],
             $result,
         );
+        $records = $logHandler->getRecords();
+        self::assertCount(4, $records);
         self::assertSame(
-            $result['failure_count'],
-            array_sum(array_column($result['failure_details'], 'count')),
+            'Parent table not found for table cell',
+            $records[1]->context['exception']->getPrevious()?->getMessage(),
         );
+        self::assertSame('Frame not found in cellmap', $records[3]->context['exception']->getPrevious()?->getMessage());
         self::assertCount(1, $requestHistory);
         self::assertStringContainsString(
             'Example normal subject.',

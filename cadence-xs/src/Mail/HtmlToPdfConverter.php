@@ -6,19 +6,16 @@ namespace Bvlion\CadenceXs\Mail;
 
 use DOMDocument;
 use DOMElement;
-use DOMException;
-use DivisionByZeroError;
 use Dompdf\Dompdf;
-use Dompdf\Exception as DompdfException;
 use Dompdf\Options;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use RuntimeException;
 use Throwable;
-use TypeError;
-use ValueError;
 
 final class HtmlToPdfConverter
 {
@@ -116,23 +113,8 @@ final class HtmlToPdfConverter
         array $inlineImages = [],
         ?ClientInterface $httpClient = null,
         ?callable $hostResolver = null,
+        LoggerInterface $logger = new NullLogger(),
     ): string {
-        $writeImageFailure = static function (string $failureReason): void {
-            $message = json_encode(
-                [
-                    'event' => 'pdf_image_failed',
-                    'failure_reason' => $failureReason,
-                ],
-                JSON_UNESCAPED_SLASHES
-                    | JSON_UNESCAPED_UNICODE
-                    | JSON_INVALID_UTF8_SUBSTITUTE,
-            );
-
-            if (is_string($message)) {
-                error_log($message);
-            }
-        };
-
         if (strlen($html) > self::MAX_HTML_BYTES) {
             throw new RuntimeException(
                 'HTML body exceeds the maximum size allowed for PDF '
@@ -306,10 +288,11 @@ final class HtmlToPdfConverter
 
             $convertedHtml = $document->saveHTML();
 
-            if (
-                !is_string($convertedHtml)
-                || strlen($convertedHtml) > self::MAX_HTML_BYTES
-            ) {
+            if (!is_string($convertedHtml)) {
+                throw new RuntimeException('Could not serialize the normalized HTML.');
+            }
+
+            if (strlen($convertedHtml) > self::MAX_HTML_BYTES) {
                 throw new RuntimeException(
                     'HTML body exceeds the maximum size allowed for PDF '
                         . 'conversion.',
@@ -335,6 +318,7 @@ final class HtmlToPdfConverter
 
                 $dataUri = null;
                 $failureReason = null;
+                $imageException = null;
                 $resourceKey = $source;
                 $lowerSource = strtolower($source);
 
@@ -349,7 +333,7 @@ final class HtmlToPdfConverter
                         $dataUri = $resolvedImages[$resourceKey];
 
                         if (!is_string($dataUri)) {
-                            $failureReason = 'cached_failure';
+                            $failureReason = 'A previous attempt to load this image failed.';
                         }
                     } else {
                         $inlineImage = $inlineImages[$contentId] ?? null;
@@ -388,7 +372,7 @@ final class HtmlToPdfConverter
 
                         if (!is_string($dataUri)) {
                             if (!is_string($content)) {
-                                $failureReason = 'inline_image_not_found';
+                                $failureReason = 'The referenced inline image was not found.';
                             } elseif (
                                 !is_string($contentType)
                                 || !in_array(
@@ -397,16 +381,16 @@ final class HtmlToPdfConverter
                                     true,
                                 )
                             ) {
-                                $failureReason = 'unsupported_declared_content_type';
+                                $failureReason = 'The declared inline image type is unsupported.';
                             } elseif (strlen($content) > self::MAX_IMAGE_BYTES) {
-                                $failureReason = 'image_size_limit';
+                                $failureReason = 'The image exceeds the size limit.';
                             } elseif (
                                 $totalImageBytes + strlen($content)
                                 > self::MAX_TOTAL_IMAGE_BYTES
                             ) {
-                                $failureReason = 'total_image_size_limit';
+                                $failureReason = 'Images exceed the total size limit.';
                             } elseif ($actualContentType !== $contentType) {
-                                $failureReason = 'declared_actual_mime_mismatch';
+                                $failureReason = 'The image data does not match its declared content type.';
                             }
                         }
                     }
@@ -418,7 +402,7 @@ final class HtmlToPdfConverter
                         $dataUri = $resolvedImages[$resourceKey];
 
                         if (!is_string($dataUri)) {
-                            $failureReason = 'cached_failure';
+                            $failureReason = 'A previous attempt to load this image failed.';
                         }
                     } else {
                         $currentUrl = $source;
@@ -448,7 +432,7 @@ final class HtmlToPdfConverter
                                     || $resolvedHost === ''
                                     || $currentUri->getUserInfo() !== ''
                                 ) {
-                                    $failureReason = 'invalid_url';
+                                    $failureReason = 'The image URL is invalid.';
                                     break;
                                 }
 
@@ -458,7 +442,7 @@ final class HtmlToPdfConverter
                                     : ($scheme === 'https' ? 443 : 80);
 
                                 if ($port < 1 || $port > 65535) {
-                                    $failureReason = 'invalid_port';
+                                    $failureReason = 'The image URL uses an unsupported port.';
                                     break;
                                 }
 
@@ -500,12 +484,12 @@ final class HtmlToPdfConverter
                                         }
                                     }
                                 } else {
-                                    $failureReason = 'invalid_host';
+                                    $failureReason = 'The image URL does not specify a valid host.';
                                     break;
                                 }
 
                                 if (!is_array($addresses)) {
-                                    $failureReason = 'dns_resolution_failed';
+                                    $failureReason = 'The image host could not be resolved.';
                                     break;
                                 }
 
@@ -583,7 +567,8 @@ final class HtmlToPdfConverter
                                 }
 
                                 if (!$isPublicAddressSet) {
-                                    $failureReason = 'non_public_address';
+                                    $failureReason = 'The image host resolved to an address outside '
+                                        . 'the permitted range.';
                                     break;
                                 }
 
@@ -591,7 +576,7 @@ final class HtmlToPdfConverter
                                     - microtime(true);
 
                                 if ($remainingSeconds <= 0) {
-                                    $failureReason = 'timeout';
+                                    $failureReason = 'The image request exceeded the time limit.';
                                     break;
                                 }
 
@@ -602,7 +587,7 @@ final class HtmlToPdfConverter
                                 );
 
                                 if ($maximumReadableBytes <= 0) {
-                                    $failureReason = 'total_image_size_limit';
+                                    $failureReason = 'Images exceed the total size limit.';
                                     break;
                                 }
 
@@ -671,8 +656,8 @@ final class HtmlToPdfConverter
                                 if ($isSizeLimitExceeded) {
                                     $failureReason = $maximumReadableBytes
                                         < self::MAX_IMAGE_BYTES
-                                        ? 'total_image_size_limit'
-                                        : 'image_size_limit';
+                                        ? 'Images exceed the total size limit.'
+                                        : 'The image exceeds the size limit.';
                                     break;
                                 }
 
@@ -693,8 +678,8 @@ final class HtmlToPdfConverter
                                             >= self::MAX_IMAGE_REDIRECTS
                                     ) {
                                         $failureReason = $location === ''
-                                            ? 'missing_redirect_location'
-                                            : 'redirect_limit';
+                                            ? 'The image redirect has no Location header.'
+                                            : 'The image request exceeded the redirect limit.';
                                         break;
                                     }
 
@@ -707,7 +692,7 @@ final class HtmlToPdfConverter
                                 }
 
                                 if ($statusCode !== 200) {
-                                    $failureReason = 'http_status';
+                                    $failureReason = 'Image request returned HTTP ' . $statusCode . '.';
                                     break;
                                 }
 
@@ -724,7 +709,7 @@ final class HtmlToPdfConverter
                                         true,
                                     )
                                 ) {
-                                    $failureReason = 'unsupported_content_type';
+                                    $failureReason = 'The image response has an unsupported content type.';
                                     break;
                                 }
 
@@ -742,7 +727,7 @@ final class HtmlToPdfConverter
                                             > $maximumReadableBytes
                                     )
                                 ) {
-                                    $failureReason = 'image_size_limit';
+                                    $failureReason = 'The image exceeds the size limit.';
                                     break;
                                 }
 
@@ -782,8 +767,8 @@ final class HtmlToPdfConverter
 
                                 if ($actualContentType !== $contentType) {
                                     $failureReason = $isComplete
-                                        ? 'declared_actual_mime_mismatch'
-                                        : 'image_size_limit';
+                                        ? 'The image data does not match its declared content type.'
+                                        : 'The image exceeds the size limit.';
                                     break;
                                 }
 
@@ -792,13 +777,14 @@ final class HtmlToPdfConverter
                                 $totalImageBytes += strlen($content);
                                 break;
                             }
-                        } catch (Throwable) {
+                        } catch (Throwable $exception) {
+                            $imageException = $exception;
                             $dataUri = null;
                             $failureReason = $isSizeLimitExceeded
                                 ? ($maximumReadableBytes < self::MAX_IMAGE_BYTES
-                                    ? 'total_image_size_limit'
-                                    : 'image_size_limit')
-                                : 'exception';
+                                    ? 'Images exceed the total size limit.'
+                                    : 'The image exceeds the size limit.')
+                                : 'The image request failed.';
                         }
 
                         $resolvedImages[$resourceKey] = $dataUri;
@@ -811,7 +797,10 @@ final class HtmlToPdfConverter
                         || str_starts_with($lowerSource, 'http://')
                         || str_starts_with($lowerSource, 'https://')
                     ) {
-                        $writeImageFailure($failureReason ?? 'unknown');
+                        $logger->warning(
+                            $failureReason ?? 'Image could not be included in the PDF.',
+                            $imageException === null ? [] : ['exception' => $imageException],
+                        );
                         $alternativeText = $image->getAttribute('alt');
 
                         if ($alternativeText !== '') {
@@ -848,7 +837,7 @@ final class HtmlToPdfConverter
                         || str_starts_with($lowerSource, 'http://')
                         || str_starts_with($lowerSource, 'https://')
                     ) {
-                        $writeImageFailure('data_uri_html_size_limit');
+                        $logger->warning('Embedding the image would exceed the HTML size limit.');
                     }
 
                     $alternativeText = $image->getAttribute('alt');
@@ -888,45 +877,20 @@ final class HtmlToPdfConverter
 
         $dompdf = new Dompdf($options);
 
-        $stage = 'pdf_font_registration';
         try {
             $this->registerJapaneseFont($dompdf);
-            $stage = 'pdf_html_load';
             $dompdf->loadHtml($html, 'UTF-8');
-            $stage = 'pdf_render';
             $dompdf->setPaper('A4', 'portrait');
             $dompdf->render();
-            $stage = 'pdf_output';
             $pdf = $dompdf->output();
-        } catch (PdfConversionException $exception) {
-            throw $exception;
         } catch (Throwable $exception) {
-            $failure = new PdfConversionException('HTML to PDF conversion failed.');
-            $failure->stage = $stage;
-            $failure->reason = match (true) {
-                $exception instanceof DompdfException => match ($exception->getMessage()) {
-                    'Parent table not found for table cell',
-                    'Parent table not found for table row',
-                    'Parent table not found for table row group' => 'parent_table_missing',
-                    'Frame not found in cellmap' => 'table_frame_missing',
-                    'Min/max width is undefined for table rows' => 'table_row_width_undefined',
-                    'Requested HTML document contains no data.' => 'empty_document',
-                    default => 'dompdf_exception',
-                },
-                $exception instanceof DOMException => 'dom_exception',
-                $exception instanceof DivisionByZeroError => 'division_by_zero',
-                $exception instanceof TypeError => 'type_error',
-                $exception instanceof ValueError => 'invalid_value',
-                default => 'unexpected_throwable',
-            };
-            throw $failure;
+            throw new RuntimeException('HTML to PDF conversion failed.', previous: $exception);
         }
 
         if (!is_string($pdf) || $pdf === '') {
-            $failure = new PdfConversionException('HTML to PDF conversion failed.');
-            $failure->stage = $stage;
-            $failure->reason = $pdf === '' ? 'empty_output' : 'invalid_output_type';
-            throw $failure;
+            throw new RuntimeException(
+                $pdf === '' ? 'Dompdf returned an empty PDF.' : 'Dompdf returned an invalid PDF output type.',
+            );
         }
 
         return $pdf;
@@ -956,7 +920,7 @@ final class HtmlToPdfConverter
     {
         $fontMetrics = $dompdf->getFontMetrics();
 
-        $isFontRegistered = $fontMetrics->registerFont(
+        $fontMetrics->registerFont(
             [
                 'family' => self::FONT_FAMILY,
                 'weight' => 'normal',
@@ -970,10 +934,9 @@ final class HtmlToPdfConverter
             ?? null;
 
         if (!is_string($registeredFontPath)) {
-            $failure = new PdfConversionException('HTML to PDF conversion failed.');
-            $failure->stage = 'pdf_font_registration';
-            $failure->reason = $isFontRegistered ? 'font_family_missing' : 'font_registration_rejected';
-            throw $failure;
+            throw new RuntimeException(
+                'Japanese font registration failed.',
+            );
         }
 
         $aliasedStyles = [

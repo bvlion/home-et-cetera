@@ -6,6 +6,8 @@ namespace Bvlion\CadenceXs\Migration;
 
 use Bvlion\CadenceXs\Database\ConnectionFactory;
 use PDO;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use Throwable;
 
 /**
@@ -26,6 +28,7 @@ final class LegacyMailApiDisplayBackfiller
     public function __construct(
         private ConnectionFactory $connectionFactory,
         private LegacyDataImporter $importer,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
@@ -158,7 +161,8 @@ final class LegacyMailApiDisplayBackfiller
 
             $connection->commit();
             $report['executed'] = true;
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            $this->logger->error('Legacy backfill transaction failed.', ['exception' => $exception]);
             $connection->rollBack();
             $report['valid'] = false;
             $report['updated_count'] = 0;

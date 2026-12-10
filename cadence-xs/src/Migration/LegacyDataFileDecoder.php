@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Bvlion\CadenceXs\Migration;
 
 use JsonException;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use stdClass;
 
 final class LegacyDataFileDecoder
@@ -16,11 +18,12 @@ final class LegacyDataFileDecoder
      *
      * @return array{errors: list<string>, rows: list<array<string, mixed>>}
      */
-    public function decodeRowListFile(string $label, string $json): array
+    public function decodeRowListFile(string $label, string $json, LoggerInterface $logger = new NullLogger()): array
     {
         try {
             $decoded = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
-        } catch (JsonException) {
+        } catch (JsonException $exception) {
+            $logger->error('Legacy JSON could not be decoded.', ['file' => $label, 'exception' => $exception]);
             return [
                 'errors' => [sprintf('%s: must be valid JSON.', $label)],
                 'rows' => [],
@@ -65,11 +68,12 @@ final class LegacyDataFileDecoder
      *
      * @return array{errors: list<string>, data: array<string, mixed>}
      */
-    public function decodeObjectFile(string $label, string $json): array
+    public function decodeObjectFile(string $label, string $json, LoggerInterface $logger = new NullLogger()): array
     {
         try {
             $decoded = json_decode($json, false, flags: JSON_THROW_ON_ERROR);
-        } catch (JsonException) {
+        } catch (JsonException $exception) {
+            $logger->error('Legacy JSON could not be decoded.', ['file' => $label, 'exception' => $exception]);
             return [
                 'errors' => [sprintf('%s: must be valid JSON.', $label)],
                 'data' => [],

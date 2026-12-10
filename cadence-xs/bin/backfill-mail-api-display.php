@@ -8,6 +8,7 @@ use Bvlion\CadenceXs\Migration\LegacyDataImporter;
 use Bvlion\CadenceXs\Migration\LegacyMailApiDisplayBackfiller;
 
 require_once __DIR__ . '/../vendor/autoload.php';
+$logger = require __DIR__ . '/../bootstrap/logging.php';
 
 $readFile = static function (string $path): string {
     $contents = file_get_contents($path);
@@ -69,13 +70,15 @@ try {
     $mailApiDecoded = $decoder->decodeRowListFile(
         'mail_api.json',
         $readFile($mailApiPath),
+        $logger,
     );
     $channelMapDecoded = $decoder->decodeObjectFile(
         'channel_map.json',
         $readFile($channelMapPath),
+        $logger,
     );
-} catch (Throwable) {
-    fwrite(STDERR, "Input files could not be read.\n");
+} catch (Throwable $exception) {
+    $logger->error('Input files could not be read.', ['exception' => $exception]);
     exit(1);
 }
 
@@ -104,6 +107,7 @@ $connectionFactory = new ConnectionFactory(
 $backfiller = new LegacyMailApiDisplayBackfiller(
     $connectionFactory,
     new LegacyDataImporter($connectionFactory),
+    $logger,
 );
 
 $report = $backfiller->run(

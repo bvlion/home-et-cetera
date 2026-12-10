@@ -20,6 +20,8 @@ use Psr\Http\Server\RequestHandlerInterface;
 use Slim\Factory\AppFactory;
 
 require_once __DIR__ . '/../vendor/autoload.php';
+$shouldRegisterErrorHandlers = false;
+$logger ??= require __DIR__ . '/logging.php';
 $configuration = require __DIR__ . '/config.php';
 
 $etcNotificationService = require __DIR__ . '/etc-notification.php';
@@ -59,6 +61,7 @@ $mailProcessingService = new MailProcessingService(
         (int) $imapConfiguration['port'],
         $imapConfiguration['username'],
         $imapConfiguration['password'],
+        $logger,
     ),
     new MimeMessageDecoder(),
     new HtmlToPdfConverter(),
@@ -74,6 +77,7 @@ $mailProcessingService = new MailProcessingService(
         . $imapConfiguration['username']
         . "\0INBOX",
     ),
+    $logger,
 );
 
 $app
@@ -127,7 +131,7 @@ $app
             ResponseInterface $response,
         ) use ($etcNotificationService): ResponseInterface {
             $result = $etcNotificationService->run();
-            $response->getBody()->write(json_encode($result, JSON_THROW_ON_ERROR));
+            $response->getBody()->write(json_encode(['success' => $result['success']], JSON_THROW_ON_ERROR));
 
             return $response->withStatus($result['success'] ? 200 : 500);
         },
@@ -150,7 +154,7 @@ $app->add(
     },
 );
 
-$errorMiddleware = $app->addErrorMiddleware(false, false, false);
+$errorMiddleware = $app->addErrorMiddleware(false, true, true, $logger);
 $errorHandler = $errorMiddleware->getDefaultErrorHandler();
 $errorHandler->forceContentType('application/json');
 

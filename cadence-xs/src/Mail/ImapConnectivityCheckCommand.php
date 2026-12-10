@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bvlion\CadenceXs\Mail;
 
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use RuntimeException;
 
 final class ImapConnectivityCheckCommand
@@ -14,6 +16,7 @@ final class ImapConnectivityCheckCommand
         ?string $username,
         ?string $password,
         ?ImapMailbox $mailbox = null,
+        LoggerInterface $logger = new NullLogger(),
     ): void {
         if ($host === null || trim($host) === '') {
             throw new RuntimeException('IMAP_HOST is required.');
@@ -53,10 +56,11 @@ final class ImapConnectivityCheckCommand
             $validatedPort,
             $username,
             $password,
+            $logger,
         );
 
         try {
-            $mailbox->connect(true);
+            $mailbox->connect();
             $mailbox->getUidValidity();
             $mailbox->searchMessages();
             echo "IMAP connectivity check succeeded.\n";

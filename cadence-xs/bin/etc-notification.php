@@ -12,6 +12,7 @@ if ($argc !== 2 || $argv[1] !== '--check') {
 }
 
 require_once __DIR__ . '/../vendor/autoload.php';
+$logger = require __DIR__ . '/../bootstrap/logging.php';
 
 try {
     $configuration = require __DIR__ . '/../bootstrap/config.php';
@@ -23,7 +24,7 @@ try {
         json_encode($result, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n",
     );
     exit($result['success'] ? 0 : 1);
-} catch (Throwable) {
-    fwrite(STDERR, "ETC通知の確認処理を完了できませんでした。\n");
+} catch (Throwable $exception) {
+    $logger->error('ETC通知の確認処理を完了できませんでした。', ['exception' => $exception]);
     exit(1);
 }

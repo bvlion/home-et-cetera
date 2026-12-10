@@ -72,9 +72,10 @@ final class LegacyJsonFileWriter
                         | JSON_PRETTY_PRINT
                         | JSON_UNESCAPED_UNICODE,
                 );
-            } catch (JsonException) {
+            } catch (JsonException $exception) {
                 throw new RuntimeException(
                     'Export data could not be encoded.',
+                    previous: $exception,
                 );
             }
 

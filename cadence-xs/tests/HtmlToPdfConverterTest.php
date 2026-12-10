@@ -5,10 +5,6 @@ declare(strict_types=1);
 namespace Bvlion\CadenceXs\Tests;
 
 use Bvlion\CadenceXs\Mail\HtmlToPdfConverter;
-use Bvlion\CadenceXs\Mail\PdfConversionException;
-use DOMException;
-use Dompdf\Dompdf;
-use Dompdf\Exception as DompdfException;
 use FontLib\Font;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ConnectException;
@@ -18,11 +14,10 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response;
-use PHPUnit\Framework\Attributes\PreserveGlobalState;
-use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use Monolog\Handler\TestHandler;
+use Monolog\Logger;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
-use Throwable;
 
 final class HtmlToPdfConverterTest extends TestCase
 {
@@ -33,64 +28,6 @@ final class HtmlToPdfConverterTest extends TestCase
         );
 
         self::assertStringStartsWith('%PDF-', $pdf);
-    }
-
-    #[RunInSeparateProcess]
-    #[PreserveGlobalState(false)]
-    public function testReportsPdfConversionStagesWithoutExposingExceptionDetails(): void
-    {
-        $dompdf = new class {
-            public static array $outcomes;
-
-            public function __call(string $method, array $arguments): mixed
-            {
-                if (array_key_exists($method, self::$outcomes)) {
-                    $outcome = self::$outcomes[$method];
-                    if ($outcome instanceof Throwable) {
-                        throw $outcome;
-                    }
-
-                    return $outcome;
-                }
-
-                return match ($method) {
-                    'getFontMetrics' => $this,
-                    'registerFont' => true,
-                    'getFontFamilies' => ['ipaex gothic' => ['normal' => 'example-font']],
-                    default => null,
-                };
-            }
-        };
-        class_alias($dompdf::class, Dompdf::class);
-
-        $sensitiveText = 'Example mail body https://images.example.test/example.png?token=example-secret';
-        $failures = [
-            [
-                ['registerFont' => false, 'getFontFamilies' => []],
-                'pdf_font_registration',
-                'font_registration_rejected',
-            ],
-            [['getFontFamilies' => []], 'pdf_font_registration', 'font_family_missing'],
-            [['loadHtml' => new DOMException($sensitiveText)], 'pdf_html_load', 'dom_exception'],
-            [['render' => new DompdfException($sensitiveText)], 'pdf_render', 'dompdf_exception'],
-            [['output' => ''], 'pdf_output', 'empty_output'],
-            [['output' => false], 'pdf_output', 'invalid_output_type'],
-            [['output' => new RuntimeException($sensitiveText)], 'pdf_output', 'unexpected_throwable'],
-        ];
-
-        foreach ($failures as [$outcomes, $stage, $reason]) {
-            $dompdf::$outcomes = $outcomes;
-
-            try {
-                (new HtmlToPdfConverter())->convert('<html><body><p>Example body.</p></body></html>');
-                self::fail('PdfConversionException was not thrown.');
-            } catch (PdfConversionException $exception) {
-                self::assertSame($stage, $exception->stage);
-                self::assertSame($reason, $exception->reason);
-                self::assertSame('HTML to PDF conversion failed.', $exception->getMessage());
-                self::assertNull($exception->getPrevious());
-            }
-        }
     }
 
     public function testConvertsNestedTableCellContentAcrossPages(): void
@@ -991,56 +928,24 @@ PHP,
 
     public function testLogsReasonWithoutSourceForFailedHttpImage(): void
     {
-        $logPath = tempnam(sys_get_temp_dir(), 'cadence-xs-image-failure-log-');
-        self::assertIsString($logPath);
-        $previousErrorLog = ini_get('error_log');
-
-        try {
-            ini_set('error_log', $logPath);
-
-            (new HtmlToPdfConverter())->convert(
-                '<html><body><img src="https://images.example.test/missing.png?token=example-private-token">'
-                    . '</body></html>',
-                [],
-                new Client([
-                    'handler' => new MockHandler([
-                        new Response(503, ['Content-Type' => 'image/png']),
-                    ]),
+        $logHandler = new TestHandler();
+        (new HtmlToPdfConverter())->convert(
+            '<html><body><img src="https://images.example.test/missing.png?token=example-private-token">'
+                . '</body></html>',
+            [],
+            new Client([
+                'handler' => new MockHandler([
+                    new Response(503, ['Content-Type' => 'image/png']),
                 ]),
-                static fn (string $host): array => ['93.184.216.34'],
-            );
+            ]),
+            static fn (string $host): array => ['93.184.216.34'],
+            new Logger('test', [$logHandler]),
+        );
 
-            $logContent = file_get_contents($logPath);
-            self::assertIsString($logContent);
-            self::assertStringContainsString(
-                '"event":"pdf_image_failed"',
-                $logContent,
-            );
-            self::assertStringNotContainsString('"src"', $logContent);
-            self::assertStringNotContainsString('images.example.test', $logContent);
-            self::assertStringNotContainsString('example-private-token', $logContent);
-            self::assertStringContainsString(
-                '"failure_reason":"http_status"',
-                $logContent,
-            );
-            self::assertStringNotContainsString('"resolved_ips"', $logContent);
-            self::assertStringNotContainsString('"status"', $logContent);
-            self::assertStringNotContainsString(
-                '"response_content_type"',
-                $logContent,
-            );
-            self::assertStringNotContainsString(
-                '"exception_message"',
-                $logContent,
-            );
-            self::assertStringNotContainsString('"subject"', $logContent);
-        } finally {
-            ini_set(
-                'error_log',
-                is_string($previousErrorLog) ? $previousErrorLog : '',
-            );
-            @unlink($logPath);
-        }
+        $records = $logHandler->getRecords();
+        self::assertCount(1, $records);
+        self::assertSame('Image request returned HTTP 503.', $records[0]->message);
+        self::assertSame([], $records[0]->context);
     }
 
     public function testRejectsOversizedImageFromContentLength(): void
